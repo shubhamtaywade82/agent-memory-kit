@@ -1,0 +1,91 @@
+# Integration contract
+
+This repository is the standalone Agent Memory Kit. It is developed independently and can be installed by any TypeScript project. Agentic SDLC Kit consumes selected parts of it through an explicit boundary. This document defines both modes, the boundary, and the versioning rules. Read `PROTOTYPE_AUDIT.md` first: several baseline defects (F1–F4) block production use.
+
+## 1. Standalone mode
+
+Use this mode when a TypeScript project wants local agent memory without Agentic SDLC Kit.
+
+- **Install.** The package is not published to the npm registry. Build a tarball and install it:
+
+  ```bash
+  npm ci && npm run build && npm pack
+  npm install /absolute/path/to/agent-memory-kit-0.1.0.tgz
+  ```
+
+- **Entry points.**
+  - Library: the exports in `src/index.ts` (`MemoryService`, `MemoryStore`, compressors, embedding provider, `AgentLifecycleAdapter`, redaction helpers, `estimateTokens`).
+  - CLI: `agent-memory` (`init`, `session-start`, `record`, `session-end`, `index`, `search`, `get`, `stats`, `mcp`, `install claude-code`).
+  - MCP: `agent-memory mcp` (stdio JSON-RPC; tools `mem_index`, `mem_search`, `mem_get`, `mem_stats`).
+  - Claude Code hooks: `agent-memory install claude-code --project <path>`.
+- **Storage.** One SQLite file. `AGENT_MEMORY_DB` sets its path. The default is `.agent-memory/memory.db` relative to the working directory.
+- **Configuration.** Environment variables, optionally from a `.env` file in the working directory. See `.env.example`. LLM compression and embeddings are off by default.
+- **Limits in standalone use.**
+  - Do not store sensitive prompts. Session prompts are not redacted (F1).
+  - Do not share one database across trust domains. Project scope is not authentication (F4).
+  - Back up the database file directly. The package has no backup or delete command (F7).
+- **Versioning.** Version `0.x`. Breaking changes to exported types may land in any minor release. Pin the tarball version in consuming projects.
+
+## 2. Agentic SDLC Kit integration mode
+
+Agentic SDLC Kit consumes reusable parts of this project through its own package boundary, `packages/memory`, as set by ADR-0031. The Kit is the only authority for persisted memory. This repository supplies algorithms. It supplies no storage authority.
+
+### 2.1 Ownership
+
+| Concern | Owner |
+| --- | --- |
+| Persisted memory, schema, migrations, state root | Agentic SDLC Kit (`packages/memory`, under `kitStateRoot`, DR-3) |
+| Canonical engineering knowledge (`EngineeringMemoryEntry`) | Agentic SDLC Kit (`packages/core`, CLSE) |
+| Stable project identity | Agentic SDLC Kit (DR-4); not the working-directory path (F15) |
+| Redaction, token estimation, query normalisation, RRF, deterministic compression, cosine distance | This repository, ported into `packages/memory` |
+| Standalone MCP server, CLI, host installer, SQLite file, `.env` loader | This repository only. Not ported |
+
+### 2.2 Boundary
+
+Ported modules keep a provenance header naming this repository and the upstream commit SHA. Their tests move with them.
+
+| Module | Disposition |
+| --- | --- |
+| `src/core/redaction.ts` | Port, after F1 and F2 are fixed in the port |
+| `src/core/token-estimator.ts` | Port |
+| `toFtsQuery` in `src/core/memory-service.ts` | Port |
+| `rrf` in `src/core/memory-service.ts` | Port |
+| `RuleBasedCompressor.compress` in `src/providers/compressor.ts` | Port |
+| `cosineDistance` in `src/providers/embeddings.ts` | Port, with dimension validation |
+| `OllamaEmbeddingProvider`, `OpenAICompatibleCompressor` | Port as optional adapters, after live tests |
+| `MemoryRepository` interface | Re-express as a port in `packages/contracts` |
+
+Nothing else is consumed. In particular, the SQLite schema and the MCP server are reimplemented inside the Kit, not imported.
+
+### 2.3 Contracts
+
+The Kit's `packages/memory` imports only `packages/contracts` (ADR-0031 §4). Memory ports are defined in contracts. Implementations live in `packages/memory`. Retrieved memory is evidence, never policy. Graduation of a memory into engineering knowledge goes through CLSE, per ADR-0030.
+
+## 3. Dependency mechanism
+
+The Kit must choose one mechanism. The options were evaluated against ADR-0031 §4 and the directive that forbids submodules and automatic runtime dependencies.
+
+| Option | Assessment | Status |
+| --- | --- | --- |
+| **A. Port with provenance** (recommended) | Keeps `packages/memory` importing only contracts, so no ADR-0031 amendment or checker change is needed. Single runtime authority. Cost: two copies of the algorithms can drift. Mitigation: record the upstream SHA in each port, and run the shared fixture corpus in both repositories on every change. | Recommended. Needs maintainer approval. |
+| **B. Versioned npm dependency** | Removes drift. Requires amending ADR-0031 §4 and the architecture checker, a dependency approval, and publication of this package, which does not yet exist on npm. | Not chosen unless the maintainer prefers it. |
+| **C. Git submodule** | Rejected by the directive. | Rejected. |
+| **D. Workspace package** | Not possible. The two repositories are separate. | Not applicable. |
+
+## 4. Duplication controls
+
+- The Kit never opens the standalone `.agent-memory/memory.db` file, except through a one-time import tool. Whether that tool exists is undecided. Any import needs the DR-3 and D4 decisions first.
+- The Kit exposes one MCP server, owned by the Kit. This repository's MCP server is never deployed inside the Kit.
+- Shared algorithms have one fixture corpus for redaction, query normalisation, and RRF. Both repositories run it.
+
+## 5. Versioning contract
+
+- This repository follows semantic versioning, `0.x` until the Kit boundary is decided.
+- Each Kit port records the upstream version and commit SHA in its provenance header.
+- A change to redaction behaviour in either repository requires new fixture cases in both.
+- A change to an exported type in this repository is a breaking change until the boundary is settled, and must be announced in the changelog.
+
+## 6. Open decisions
+
+1. Dependency mechanism: option A or option B (section 3). Needs maintainer approval. Option B also needs an ADR-0031 amendment.
+2. Whether the standalone database is migrated into the Kit store, and how. Depends on DR-3 and D4.

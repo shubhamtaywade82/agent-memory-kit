@@ -266,6 +266,14 @@ This is a working v0.1 foundation, not a feature-complete clone of claude-mem. I
 
 Not yet implemented: a background worker/queue, browser viewer, timeline tool, retention/compaction policy, encrypted-at-rest database, multi-user authorization, cloud/team sync, other IDE hook adapters, a PostgreSQL adapter, or automated quality evaluation for summaries/retrieval. Those should be added only where needed by the host platform.
 
+## Documentation
+
+- [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md): baseline audit, verified behaviour and open defects. Read it before using the kit with sensitive prompts.
+- [docs/architecture.md](docs/architecture.md): design goals, data model, capture and search paths.
+- [docs/INTEGRATION.md](docs/INTEGRATION.md): standalone and Agentic SDLC Kit integration modes, and the dependency contract.
+- [SECURITY.md](SECURITY.md): security status, what is stored, and how to report a vulnerability.
+- [CONTRIBUTING.md](CONTRIBUTING.md): setup, test-first workflow, commit rules.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
