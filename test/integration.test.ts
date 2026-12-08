@@ -94,7 +94,10 @@ test('MCP rejects a projectId outside the server project scope', async () => {
     assert.equal(rejected?.isError, true, 'a foreign projectId must be rejected');
     assert.match(rejected?.content[0]?.text ?? '', /project scope/);
 
-    const scoped = JSON.parse(responses.get(2)?.result.content[0]?.text ?? 'null') as { projectId: string; observations: unknown[] };
+    // Memory output is returned as untrusted evidence: the JSON sits between the envelope's label and closing tag.
+    const scopedText = responses.get(2)?.result.content[0]?.text ?? '';
+    assert.ok(scopedText.startsWith('<memory-evidence source="agent-memory" trust="untrusted">\n'), 'index output must carry the untrusted label');
+    const scoped = JSON.parse(scopedText.split('\n').slice(2, -1).join('\n')) as { projectId: string; observations: unknown[] };
     assert.equal(scoped.projectId, 'other-project');
     assert.equal(scoped.observations.length, 0);
   } finally {

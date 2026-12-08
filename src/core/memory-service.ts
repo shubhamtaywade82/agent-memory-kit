@@ -117,9 +117,22 @@ export class MemoryService {
     });
   }
 
-  async completeSession(sessionId: string): Promise<SessionSummary> {
+  /** The project that owns a session, or null when it does not exist. Trust boundaries use this before they reveal or change anything. */
+  projectOfSession(sessionId: string): string | null {
+    return this.store.getSession(sessionId)?.projectId ?? null;
+  }
+
+  /**
+   * Summarises a session. When `projectId` is given, the session must belong to that project. A session
+   * from another project, and a missing one, get the same error in that case, so probing cannot tell them apart.
+   * Without a project the call is unscoped, which is how the local operator CLI runs it.
+   */
+  async completeSession(sessionId: string, projectId?: string): Promise<SessionSummary> {
     const session = this.store.getSession(sessionId);
-    if (!session) throw new Error(`Unknown session: ${sessionId}`);
+    const scoped = projectId !== undefined;
+    if (!session || (scoped && session.projectId !== projectId)) {
+      throw new Error(scoped ? 'Unknown session' : `Unknown session: ${sessionId}`);
+    }
     // Scoped to the session itself. A project-wide window would drop this session's rows once newer sessions fill it.
     const observations = this.store.sessionObservations(session.projectId, sessionId, 200);
     // Sanitization sits inside the try so malformed provider output falls back to the deterministic summary.
