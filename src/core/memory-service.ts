@@ -17,6 +17,7 @@ import type { MemoryRepository } from '../storage/memory-repository.js';
 
 const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'did', 'do', 'for', 'from', 'has', 'have', 'how', 'i', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'this', 'to', 'was', 'were', 'what', 'when', 'where', 'which', 'who', 'why', 'with']);
 const MEMORY_TOOLS = /^(?:mem_|memory_(?:search|get|index)|agent_memory_(?:search|get|index))/i;
+const MAX_TOOL_NAME_LENGTH = 200;
 
 export function toFtsQuery(text: string): string {
   const words = text.toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
@@ -75,8 +76,10 @@ export class MemoryService {
       throw new Error('occurredAt must be an ISO-8601 timestamp');
     }
 
+    // Redact before truncating: slicing first can cut a credential so its prefix no longer matches any pattern.
     const sanitized: ToolEventInput = {
       ...event,
+      toolName: redactSensitiveText(event.toolName).slice(0, MAX_TOOL_NAME_LENGTH),
       input: redactSensitiveText(event.input).slice(0, 8_000),
       output: redactSensitiveText(event.output).slice(0, 8_000),
       filesRead: (event.filesRead ?? []).map(redactSensitiveText),
@@ -108,7 +111,7 @@ export class MemoryService {
     return this.store.addObservation({
       sessionId: event.sessionId,
       projectId: event.projectId,
-      toolName: redactSensitiveText(event.toolName).slice(0, 200),
+      toolName: sanitized.toolName,
       draft,
       rawTokens: sizes.rawTokens,
       tokens: sizes.tokens,

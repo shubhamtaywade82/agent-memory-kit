@@ -21,6 +21,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `install` takes a host argument. `install` with no target or an unknown target exits 1 and lists the supported hosts. `install claude-code` keeps its behaviour and now also writes `.mcp.json`.
 - `install` no longer loads `node:sqlite`, so it no longer prints the experimental-API warning.
 
+### Fixed
+
+- `toolName` is redacted and bounded to 200 characters before any compressor sees it. Previously a compressor, including a configured LLM provider, received the raw tool name, which can carry credentials (AMK-002). Redaction runs before truncation, so a credential cannot leak as a prefix.
+
 ## [0.1.0] - Unreleased
 
 Initial prototype import from the Agent Memory Kit v0.1.0 archive. Changes made after the import are listed under Changed and Fixed.
