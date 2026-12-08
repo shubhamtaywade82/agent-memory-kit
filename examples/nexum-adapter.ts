@@ -1,4 +1,4 @@
-import { AgentLifecycleAdapter, createMemoryFromEnv } from 'agent-memory-kit';
+import { AgentLifecycleAdapter, createMemoryFromEnv } from '@shubhamtaywade82/agent-memory-kit';
 
 // Call these from Nexum's run/session/tool lifecycle callbacks.
 const memory = createMemoryFromEnv();

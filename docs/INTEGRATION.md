@@ -10,7 +10,7 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
 
   ```bash
   npm ci && npm run build && npm pack
-  npm install /absolute/path/to/agent-memory-kit-0.1.0.tgz
+  npm install /absolute/path/to/shubhamtaywade82-agent-memory-kit-0.1.0.tgz
   ```
 
 - **Entry points.**

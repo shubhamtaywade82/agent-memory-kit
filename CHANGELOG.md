@@ -30,4 +30,4 @@ These are open in this release. Full details and reproduction steps are in [docs
 
 ### Not yet published
 
-This version has not been published to a package registry. Its package name is pending a decision.
+This version has not been published to a package registry. Its package name is `@shubhamtaywade82/agent-memory-kit`. The unscoped name `agent-memory-kit` belongs to another project on npm.
