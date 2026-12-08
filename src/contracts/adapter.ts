@@ -18,13 +18,13 @@ export interface ServerSpec {
 export type ConfigDocument = Readonly<Record<string, unknown>>;
 
 /**
- * A file the adapter wants written. The adapter plans writes; the installer applies them.
- * `doc` is the complete new content. `doc: null` removes the file, which only `uninstall` produces.
+ * A file the adapter wants written. The adapter plans writes; the installer applies them. The content is either a JSON
+ * object (`doc`) or, for a generated module such as an OpenCode plugin, complete text (`text`). Exactly one is set.
+ * A `null` value removes the file, which only `uninstall` produces.
  */
-export interface ConfigWrite {
-  readonly path: string;
-  readonly doc: ConfigDocument | null;
-}
+export type ConfigWrite =
+  | { readonly path: string; readonly doc: ConfigDocument | null; readonly text?: undefined }
+  | { readonly path: string; readonly text: string | null; readonly doc?: undefined };
 
 /**
  * The aggregate state of one host:

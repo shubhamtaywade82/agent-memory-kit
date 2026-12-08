@@ -36,10 +36,17 @@ export function serializeConfig(doc: ConfigDocument): string {
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
-/** An install never removes a file, so a `null` document from the contract is a contract violation and throws. */
+/** The complete content a planned write puts on disk, or `null` when the write removes the file. */
+export function writeContent(write: ConfigWrite): string | null {
+  if (write.text !== undefined) return write.text;
+  return write.doc === null ? null : serializeConfig(write.doc);
+}
+
+/** An install never removes a file, so a removal in the contract is a contract violation and throws. */
 function installStep(write: ConfigWrite): FileStep {
-  if (write.doc === null) throw new Error(`${write.path}: an install must not plan a removal`);
-  return { path: write.path, content: serializeConfig(write.doc) };
+  const content = writeContent(write);
+  if (content === null) throw new Error(`${write.path}: an install must not plan a removal`);
+  return { path: write.path, content };
 }
 
 /** Narrows a step outcome for an install. An install never removes a file, so the other outcomes cannot occur here. */
