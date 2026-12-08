@@ -18,6 +18,13 @@ import type { MemoryRepository } from '../storage/memory-repository.js';
 const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'did', 'do', 'for', 'from', 'has', 'have', 'how', 'i', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'this', 'to', 'was', 'were', 'what', 'when', 'where', 'which', 'who', 'why', 'with']);
 const MEMORY_TOOLS = /^(?:mem_|memory_(?:search|get|index)|agent_memory_(?:search|get|index))/i;
 const MAX_TOOL_NAME_LENGTH = 200;
+// AMK-004 bounds. Prompts are truncated, not rejected, so a SessionStart hook never fails on a long prompt.
+// The MCP boundary still rejects oversize prompts. Summaries are truncated per field.
+const SESSION_PROMPT_MAX = 8_000;
+const SUMMARY_TEXT_MAX = 2_000;
+const SUMMARY_LIST_MAX = 50;
+const SUMMARIZER_OBSERVATION_LIMIT = 200;
+const SUMMARIZER_TEXT_BUDGET = 64_000;
 
 export function toFtsQuery(text: string): string {
   const words = text.toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
@@ -26,6 +33,24 @@ export function toFtsQuery(text: string): string {
 }
 
 function rrf(rank: number, k: number): number { return 1 / (k + rank); }
+
+/**
+ * Keeps the newest observations whose text fits the summariser budget, in chronological order.
+ * Dropped observations stay in storage; only the summariser input is limited.
+ */
+function withinSummarizerBudget(observations: Observation[]): Observation[] {
+  const kept: Observation[] = [];
+  let used = 0;
+  for (const item of [...observations].reverse()) {
+    const size = item.title.length + item.narrative.length
+      + item.facts.reduce((sum, fact) => sum + fact.length, 0)
+      + item.files.reduce((sum, file) => sum + file.length, 0);
+    if (used + size > SUMMARIZER_TEXT_BUDGET) break;
+    used += size;
+    kept.push(item);
+  }
+  return kept.reverse();
+}
 
 export interface MemoryIndex {
   projectId: string;
@@ -44,19 +69,24 @@ export class MemoryService {
   ) {}
 
   startSession(input: SessionInput): void {
-    // The prompt is user-entered text and may contain credentials, so it is redacted before persistence.
-    this.store.startSession({ ...input, prompt: redactSensitiveText(input.prompt) });
+    // The prompt is user-entered text and may contain credentials. Redact first, then cap: truncating first can split a credential.
+    this.store.startSession({ ...input, prompt: redactSensitiveText(input.prompt).slice(0, SESSION_PROMPT_MAX) });
   }
 
-  /** Summaries come from the compressor (an external boundary when it is a provider), so they are sanitized like observations. */
+  /**
+   * Summaries come from the compressor (an external boundary when it is a provider), so they are sanitized like observations.
+   * Redaction runs before each string is capped at 2,000 characters, and each list keeps at most 50 items.
+   * A non-array list throws, which sends the caller to the deterministic fallback.
+   */
   private sanitizeSummary(summary: SessionSummary): SessionSummary {
-    const clean = (text: string): string => redactSensitiveText(text);
+    const clean = (text: string): string => redactSensitiveText(text).slice(0, SUMMARY_TEXT_MAX);
+    const list = (items: string[]): string[] => items.slice(0, SUMMARY_LIST_MAX).map(clean);
     return {
       request: clean(summary.request),
-      investigated: summary.investigated.map(clean),
-      learned: summary.learned.map(clean),
-      completed: summary.completed.map(clean),
-      nextSteps: summary.nextSteps.map(clean),
+      investigated: list(summary.investigated),
+      learned: list(summary.learned),
+      completed: list(summary.completed),
+      nextSteps: list(summary.nextSteps),
     };
   }
 
@@ -137,11 +167,13 @@ export class MemoryService {
       throw new Error(scoped ? 'Unknown session' : `Unknown session: ${sessionId}`);
     }
     // Scoped to the session itself. A project-wide window would drop this session's rows once newer sessions fill it.
-    const observations = this.store.sessionObservations(session.projectId, sessionId, 200);
+    // Provider payloads are bounded: at most 200 observations, newest 64,000 characters of their text, and an 8,000-character prompt.
+    const observations = withinSummarizerBudget(this.store.sessionObservations(session.projectId, sessionId, SUMMARIZER_OBSERVATION_LIMIT));
+    const prompt = session.prompt.slice(0, SESSION_PROMPT_MAX);
     // Sanitization sits inside the try so malformed provider output falls back to the deterministic summary.
     let summary: SessionSummary;
-    try { summary = this.sanitizeSummary(await this.compressor.summarize({ prompt: session.prompt, observations })); }
-    catch { summary = this.sanitizeSummary(this.fallback.summarize({ prompt: session.prompt, observations })); }
+    try { summary = this.sanitizeSummary(await this.compressor.summarize({ prompt, observations })); }
+    catch { summary = this.sanitizeSummary(this.fallback.summarize({ prompt, observations })); }
     this.store.saveSummary(sessionId, summary);
     return summary;
   }

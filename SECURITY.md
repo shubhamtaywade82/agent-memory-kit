@@ -24,11 +24,11 @@ Reports are acknowledged on a best-effort basis. There is no response-time commi
 | --- | --- | --- |
 | Tool-event observations (title, narrative, facts, file paths) | Yes, in a local SQLite file | Yes, for the supported credential formats. Redaction is pattern-based and is not a guarantee |
 | Tool name | Yes | Yes (F12). Capped at 200 characters |
-| Session prompt | Yes, and it is re-injected at the next session start | Yes. Rows written before the F1 fix are not redacted |
-| Session summary | Yes | Yes. Rows written before the F1 fix are not redacted |
+| Session prompt | Yes, and it is re-injected at the next session start | Yes, then capped at 8,000 characters. The MCP boundary rejects longer prompts. Rows written before the F1 fix are not redacted |
+| Session summary | Yes | Yes, then each string is capped at 2,000 characters and each list at 50 items. Rows written before the F1 fix are not redacted |
 | Raw tool input and output | No. Only truncated, redacted, compressed observations are stored | Yes |
 
-No network request is made by default. The optional LLM compressor and the optional Ollama embedder send data to the endpoints configured in the environment. Those endpoints are not restricted to localhost. The optional LLM summariser receives the session prompt as stored, so it sees redacted text for rows written after the F1 fix.
+No network request is made by default. The optional LLM compressor and the optional Ollama embedder send data to the endpoints configured in the environment. Those endpoints are not restricted to localhost. The optional LLM summariser receives the session prompt as stored, so it sees redacted text for rows written after the F1 fix. Its payload is bounded: at most 200 observations, and only the newest 64,000 characters of their text. Older observations stay in storage but are left out of that session's summary (AMK-004).
 
 ## Scope of the security model
 
