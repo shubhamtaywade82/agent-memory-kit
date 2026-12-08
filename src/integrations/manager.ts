@@ -4,6 +4,7 @@ import type { ConfigWrite, HostInstallState } from '../contracts/adapter.js';
 import { configurationFor } from './configurations.js';
 import { type ConfigState, mcpEntryState } from './host-configuration.js';
 import { HOST_IDS, HOSTS, type HostId } from './registry.js';
+import { ANTIGRAVITY_HOOKS_RELATIVE_PATH, antigravityHookState } from './shared/antigravity-hooks.js';
 import { claudeHookState } from './shared/claude-hooks.js';
 import {
   type InstallReport, installHost, planInstall, serializeConfig, trackedWarnings,
@@ -21,7 +22,7 @@ export interface HostStatus {
   state: HostInstallState;
   /** The kit's MCP entry. */
   config: ConfigState;
-  /** Claude Code's lifecycle hooks. Other hosts have none. */
+  /** The lifecycle hooks file, for hosts that have one: Claude Code and Antigravity. */
   hooks: ConfigState | 'not-applicable';
   gitignore: 'listed' | 'absent' | 'unreadable';
   detected: boolean;
@@ -61,6 +62,13 @@ function gitignoreState(root: string, entries: readonly string[]): 'listed' | 'a
   return states.every((state) => state === 'listed') ? 'listed' : 'absent';
 }
 
+/** The state of a host's hooks file, or `not-applicable` for a host that has none. Read-only. */
+function hookState(hostId: HostId, root: string): ConfigState | 'not-applicable' {
+  if (hostId === 'claude-code') return claudeHookState(root);
+  if (hostId === 'antigravity') return antigravityHookState(root);
+  return 'not-applicable';
+}
+
 /** Read-only. Never writes, never creates the memory store. */
 export function hostStatus(hostId: HostId, root: string): HostStatus {
   const configuration = configurationFor(hostId);
@@ -68,7 +76,7 @@ export function hostStatus(hostId: HostId, root: string): HostStatus {
     hostId,
     state: configuration.inspect(root).state,
     config: mcpEntryState(HOSTS[hostId], root),
-    hooks: hostId === 'claude-code' ? claudeHookState(root) : 'not-applicable',
+    hooks: hookState(hostId, root),
     gitignore: gitignoreState(root, configuration.gitignoreEntries),
     detected: detectHost(hostId, root),
   };
@@ -168,11 +176,12 @@ export function doctor(root: string): DoctorCheck[] {
       checks.push(check(`${hostId} config`, 'fail', `${configPath} cannot be read. Fix or remove it, then run the install again.`, hostId));
     }
 
-    if (hostId === 'claude-code') {
-      const hooks = claudeHookState(root);
-      if (hooks === 'installed') checks.push(check('claude-code hooks', 'ok', 'registered for this checkout', hostId));
-      else if (hooks === 'stale') checks.push(check('claude-code hooks', 'warn', 'hooks point at another checkout. Run: agent-memory integrations install claude-code', hostId));
-      else if (hooks === 'invalid') checks.push(check('claude-code hooks', 'fail', '.claude/settings.local.json cannot be read', hostId));
+    const hooks = hookState(hostId, root);
+    if (hooks !== 'not-applicable' && hooks !== 'absent') {
+      const hooksFile = hostId === 'claude-code' ? '.claude/settings.local.json' : ANTIGRAVITY_HOOKS_RELATIVE_PATH;
+      if (hooks === 'installed') checks.push(check(`${hostId} hooks`, 'ok', 'registered for this checkout', hostId));
+      else if (hooks === 'stale') checks.push(check(`${hostId} hooks`, 'warn', `hooks point at another checkout. Run: agent-memory integrations install ${hostId}`, hostId));
+      else checks.push(check(`${hostId} hooks`, 'fail', `${hooksFile} cannot be read`, hostId));
     }
 
     if (hostId === 'opencode' && state !== 'absent' && existsSync(join(root, 'opencode.jsonc'))) {

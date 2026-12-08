@@ -14,7 +14,7 @@ This project is an independent implementation inspired by the architecture shown
 - **Progressive disclosure:** `mem_index` → `mem_search` → `mem_get`.
 - **MCP server:** stdio JSON-RPC server exposing memory retrieval tools.
 - **Claude Code adapter:** `SessionStart`, `PostToolUse`, `Stop` and `SessionEnd` hooks, with a project installer.
-- **Host registration:** `agent-memory install <host>` registers the MCP server for Claude Code, Cursor, Google Antigravity (`agy`) and OpenCode. Retrieval is expected to work in each host that loads its MCP config, but none of the four is verified end to end yet. Automatic capture is Claude Code only so far (see [Other hosts](#other-hosts)).
+- **Host registration:** `agent-memory install <host>` registers the MCP server for Claude Code, Cursor, Google Antigravity (`agy`) and OpenCode. Retrieval is expected to work in each host that loads its MCP config, but none of the four is verified end to end yet. Automatic capture is available for Claude Code's hooks and, unverified inside the host, for Antigravity's hooks (see [Other hosts](#other-hosts)).
 - **Reusable TypeScript API:** host-neutral lifecycle adapter and repository interface for adding another database implementation.
 - **Safety defaults:** redacts common API keys and credentials, removes `<private>...</private>` blocks, truncates event payloads, and never stores memory retrieval tool calls as new observations.
 
@@ -101,7 +101,7 @@ node /absolute/path/to/agent-memory-kit/dist/src/cli.js install cursor --project
 | --- | --- | --- | --- |
 | Claude Code | `install claude-code` | `.mcp.json` and hooks in `.claude/settings.local.json` | Automatic (hooks) |
 | Cursor | `install cursor` | `.cursor/mcp.json` | Agent-driven, through the MCP write tools |
-| Google Antigravity (`agy`) | `install antigravity` | `.agents/mcp_config.json` | Agent-driven, through the MCP write tools |
+| Google Antigravity (`agy`) | `install antigravity` | `.agents/mcp_config.json` and `.agents/hooks.json` | Automatic through hooks (not yet run inside Antigravity), plus the MCP write tools |
 | OpenCode | `install opencode` | `opencode.json` | Agent-driven, through the MCP write tools |
 
 Each installer merges into the existing file, keeps other MCP servers and unknown keys, and replaces only the `agent-memory` entry. Re-running it changes nothing. It refuses to write a file it cannot parse, and it writes nothing at all when any of its planned files is refused. If a write fails after planning, every file already written in that run is restored. The generated files contain absolute paths for this machine, so they are added to `.gitignore` in a marked block. If one of them is already tracked by git, the installer prints the `git rm --cached` command to run.
@@ -122,16 +122,16 @@ Running `uninstall` twice is safe: the second run reports that the host is not c
 Verification status:
 
 - **OpenCode:** the entry follows the current schema published at `https://opencode.ai/config.json` (`mcp.servers`, `type: "local"`, `command` array, `environment`).
-- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server receives `AGENT_MEMORY_PROJECT_ID` after registering.
+- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server receives `AGENT_MEMORY_PROJECT_ID` after registering. The hooks in `.agents/hooks.json` take their event names and payload fields from two independent readings of Google's documentation, not from verbatim quotes, and no run inside Antigravity has been recorded yet. Antigravity has no session-end event, so its sessions get no summary. Its `call_mcp_tool` meta-tool is recorded under that name, so the `mem_*` exclusion does not catch calls made through it.
 - **Cursor and Claude Code:** the file formats come from earlier research and have not been re-checked against the current documentation.
 - **None of the four hosts** has been started against this server in CI. Confirm each one by asking the agent to call `mem_stats`.
 
 MCP exposes seven tools:
 
 - Retrieval: `mem_index`, `mem_search`, `mem_get`, `mem_stats`.
-- Write: `mem_session_start`, `mem_record`, `mem_session_end`. They take the same redaction and project scope as the CLI. Memory tool calls (`mem_*`) are never recorded as observations.
+- Write: `mem_session_start`, `mem_record`, `mem_session_end`. They take the same redaction and project scope as the CLI. Calls to `mem_*` tools by name are never recorded as observations. The Antigravity hook does record calls made through `call_mcp_tool` (see Other hosts).
 
-Write capture over MCP is **agent-driven**: the model has to call the tools, so the host's instructions must ask for it. Nothing is captured automatically, unlike Claude Code's hooks. Set `AGENT_MEMORY_MCP_READ_ONLY=true` in the MCP entry's `env` to hide and refuse the write tools.
+Write capture over MCP is **agent-driven**: the model has to call the tools, so the host's instructions must ask for it. Cursor and OpenCode have no capture hooks in the kit yet, so for them only what the agent writes is captured. Claude Code and Antigravity also capture through their hooks. Set `AGENT_MEMORY_MCP_READ_ONLY=true` in the MCP entry's `env` to hide and refuse the write tools.
 
 Memory text returned by `mem_index`, `mem_search`, `mem_get`, `mem_session_end` and the observation from `mem_record` is wrapped in a `<memory-evidence trust="untrusted">` block. Clients that parsed those results as bare JSON must read the JSON between the label and the closing tag.
 
