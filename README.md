@@ -14,6 +14,7 @@ This project is an independent implementation inspired by the architecture shown
 - **Progressive disclosure:** `mem_index` → `mem_search` → `mem_get`.
 - **MCP server:** stdio JSON-RPC server exposing memory retrieval tools.
 - **Claude Code adapter:** `SessionStart`, `PostToolUse`, `Stop` and `SessionEnd` hooks, with a project installer.
+- **Host registration:** `agent-memory install <host>` registers the MCP server for Claude Code, Cursor, Google Antigravity (`agy`) and OpenCode. Retrieval is expected to work in each host that loads its MCP config, but none of the four is verified end to end yet. Automatic capture is Claude Code only so far (see [Other hosts](#other-hosts)).
 - **Reusable TypeScript API:** host-neutral lifecycle adapter and repository interface for adding another database implementation.
 - **Safety defaults:** redacts common API keys and credentials, removes `<private>...</private>` blocks, truncates event payloads, and never stores memory retrieval tool calls as new observations.
 
@@ -82,11 +83,37 @@ Build the package, then run the installer in the target repository:
 node /absolute/path/to/agent-memory-kit/dist/src/cli.js install claude-code --project .
 ```
 
-The installer merges `SessionStart`, `PostToolUse`, `Stop` and `SessionEnd` hooks into `.claude/settings.local.json` and preserves existing settings and hook entries. It also creates `.agent-memory/.gitignore` so local memory data is not committed.
+The installer merges `SessionStart`, `PostToolUse`, `Stop` and `SessionEnd` hooks into `.claude/settings.local.json` and registers the MCP server in `.mcp.json`. It preserves existing settings, hook entries and other MCP servers. It also creates `.agent-memory/.gitignore` so local memory data is not committed.
 
 Restart Claude Code or start a new session. On session start, the adapter injects a small memory index. After tool use, it stores a compact observation. `Stop` saves a turn checkpoint; `SessionEnd` writes the final session summary. The `SessionEnd` hook receives a 40-second timeout so the optional local compressor can finish (Claude Code's default SessionEnd budget is only 1.5 seconds). `Stop` fires after each assistant response; `SessionEnd` is used for session termination, including exit, clear, and switching sessions. [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks).
 
 The hook is intentionally non-blocking: errors are written to stderr and do not fail the coding-agent task. The default compressor is local and deterministic. Enabling an LLM provider is an explicit environment setting.
+
+## Other hosts
+
+Run the installer for the host you use, from the project root:
+
+```bash
+node /absolute/path/to/agent-memory-kit/dist/src/cli.js install cursor --project .
+```
+
+| Host | Command | Project file written | Capture today |
+| --- | --- | --- | --- |
+| Claude Code | `install claude-code` | `.mcp.json` and hooks in `.claude/settings.local.json` | Automatic (hooks) |
+| Cursor | `install cursor` | `.cursor/mcp.json` | Retrieval only |
+| Google Antigravity (`agy`) | `install antigravity` | `.agents/mcp_config.json` | Retrieval only |
+| OpenCode | `install opencode` | `opencode.json` | Retrieval only |
+
+Each installer merges into the existing file, keeps other MCP servers and unknown keys, and replaces only the `agent-memory` entry. Re-running it changes nothing. It refuses to write a file it cannot parse, and it writes nothing at all when any of its planned files is refused. The generated files contain absolute paths for this machine, so they are added to `.gitignore` in a marked block. If one of them is already tracked by git, the installer prints the `git rm --cached` command to run.
+
+Verification status:
+
+- **OpenCode:** the entry follows the current schema published at `https://opencode.ai/config.json` (`mcp.servers`, `type: "local"`, `command` array, `environment`).
+- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server receives `AGENT_MEMORY_PROJECT_ID` after registering.
+- **Cursor and Claude Code:** the file formats come from earlier research and have not been re-checked against the current documentation.
+- **None of the four hosts** has been started against this server in CI. Confirm each one by asking the agent to call `mem_stats`.
+
+MCP exposes retrieval only (`mem_index`, `mem_search`, `mem_get`, `mem_stats`). Other hosts can capture sessions through the CLI (`session-start`, `record`, `session-end`) from their own hook systems until MCP write tools are added.
 
 ## Connect through MCP
 

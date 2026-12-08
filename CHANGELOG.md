@@ -2,6 +2,19 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/) while below 1.0.0.
 
+## [Unreleased]
+
+### Added
+
+- `agent-memory install <claude-code|cursor|antigravity|opencode>` registers the MCP server in each host's project config: `.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json` and `opencode.json`. The OpenCode entry follows the current schema at `https://opencode.ai/config.json`.
+- Installs plan every write before touching any file. They keep other MCP servers, settings and unknown keys, replace only the `agent-memory` entry, and are idempotent. A malformed or non-object config file is refused, and nothing is written. An `opencode.jsonc` file makes the OpenCode install refuse, because two OpenCode configs would conflict.
+- Generated host configs are listed in a marked block in the project's `.gitignore`. Each write goes through a temp file and rename.
+
+### Changed
+
+- `install` takes a host argument. `install` with no target or an unknown target exits 1 and lists the supported hosts. `install claude-code` keeps its behaviour and now also writes `.mcp.json`.
+- `install` no longer loads `node:sqlite`, so it no longer prints the experimental-API warning.
+
 ## [0.1.0] - Unreleased
 
 Initial prototype import from the Agent Memory Kit v0.1.0 archive. Changes made after the import are listed under Changed and Fixed.

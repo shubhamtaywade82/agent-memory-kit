@@ -33,6 +33,8 @@ No network request is made by default. The optional LLM compressor and the optio
 ## Scope of the security model
 
 - The database file is not encrypted. Protect it with file permissions.
+- Generated host MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json`, `opencode.json`) contain this machine's absolute paths and the project's memory database path. The installer adds them to `.gitignore`. Review the file before committing it anyway.
+- MCP tools are retrieval-only today. Any host with the MCP server configured can read every observation in its pinned project scope. Scope is a configuration boundary, not authentication.
 - `projectId` is a logical partition, not an authentication boundary (`docs/architecture.md`, Isolation).
 - Stored memory is untrusted evidence. Agents must not treat it as instructions.
 - Redaction is defence in depth. It is not a guarantee that every secret is detected.
