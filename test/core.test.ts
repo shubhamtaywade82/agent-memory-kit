@@ -20,6 +20,37 @@ test('redaction removes common credentials and private blocks', () => {
   assert.equal(removePrivateBlocks('before <private>secret</private> after'), 'before  after');
 });
 
+test('redaction covers AWS, Google, JWT and URL-embedded credentials', () => {
+  const awsAccessKeyId = 'AKIAIOSFODNN7EXAMPLE';
+  const awsStsKeyId = 'ASIA1234567890ABCDEF';
+  const googleApiKey = `AIza${'B'.repeat(35)}`;
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+  const input = [
+    `aws ${awsAccessKeyId}`,
+    `sts ${awsStsKeyId}`,
+    `maps ${googleApiKey}`,
+    `session ${jwt}`,
+    'clone https://deploy:s3cr3t-pass@git.example.com/org/repo.git',
+    'db postgres://app_user:hunter2@db.internal:5432/nexum',
+  ].join('\n');
+  const redacted = redactSensitiveText(input);
+  for (const secret of [awsAccessKeyId, awsStsKeyId, googleApiKey, jwt, 's3cr3t-pass', 'hunter2', 'app_user', 'deploy:']) {
+    assert.ok(!redacted.includes(secret), `leaked: ${secret}`);
+  }
+  assert.match(redacted, /https:\/\/\[REDACTED\]@git\.example\.com\/org\/repo\.git/);
+  assert.match(redacted, /postgres:\/\/\[REDACTED\]@db\.internal:5432\/nexum/);
+});
+
+test('redaction leaves ordinary text and credential-free URLs unchanged', () => {
+  const benign = 'The deployment finished in 42 seconds. See https://example.com/docs/index.html for details.';
+  assert.equal(redactSensitiveText(benign), benign);
+});
+
+test('redaction replaces token-shaped values without leaking match offsets', () => {
+  const token = `ghp_${'a'.repeat(36)}`;
+  assert.equal(redactSensitiveText(`commit message mentions ${token} today`), 'commit message mentions [REDACTED] today');
+});
+
 test('memory persists observations and retrieves them through FTS5', async () => {
   const store = new MemoryStore(':memory:');
   const memory = new MemoryService(store, new RuleBasedCompressor());
