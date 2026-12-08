@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { KeywordCandidate, Observation, Session, SessionInput, SessionSummary } from '../core/types.js';
+import { redactSensitiveText } from '../core/redaction.js';
 import type { MemoryRepository, NewObservation } from './memory-repository.js';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -14,6 +15,126 @@ interface ObservationRow {
   raw_tokens: number; tokens: number; embedding_json: string | null;
 }
 
+/** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
+export const SCHEMA_VERSION = 2;
+
+const SCHEMA_V1 = `
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    cwd TEXT,
+    agent TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    prompt TEXT NOT NULL,
+    summary_json TEXT,
+    UNIQUE(id, project_id)
+  );
+  CREATE INDEX IF NOT EXISTS sessions_project_started_idx ON sessions(project_id, started_at DESC);
+
+  CREATE TABLE IF NOT EXISTS observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    narrative TEXT NOT NULL,
+    facts TEXT NOT NULL,
+    files TEXT NOT NULL,
+    raw_tokens INTEGER NOT NULL,
+    tokens INTEGER NOT NULL,
+    embedding_json TEXT,
+    FOREIGN KEY(session_id, project_id) REFERENCES sessions(id, project_id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS observations_project_created_idx ON observations(project_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS observations_session_idx ON observations(session_id, id);
+
+  CREATE VIRTUAL TABLE IF NOT EXISTS observations_fts USING fts5(
+    title, narrative, facts, files,
+    content='observations', content_rowid='id',
+    tokenize='unicode61 remove_diacritics 2'
+  );
+  CREATE TRIGGER IF NOT EXISTS observations_ai AFTER INSERT ON observations BEGIN
+    INSERT INTO observations_fts(rowid, title, narrative, facts, files)
+    VALUES (new.id, new.title, new.narrative, new.facts, new.files);
+  END;
+  CREATE TRIGGER IF NOT EXISTS observations_ad AFTER DELETE ON observations BEGIN
+    INSERT INTO observations_fts(observations_fts, rowid, title, narrative, facts, files)
+    VALUES ('delete', old.id, old.title, old.narrative, old.facts, old.files);
+  END;
+  CREATE TRIGGER IF NOT EXISTS observations_au AFTER UPDATE ON observations BEGIN
+    INSERT INTO observations_fts(observations_fts, rowid, title, narrative, facts, files)
+    VALUES ('delete', old.id, old.title, old.narrative, old.facts, old.files);
+    INSERT INTO observations_fts(rowid, title, narrative, facts, files)
+    VALUES (new.id, new.title, new.narrative, new.facts, new.files);
+  END;
+`;
+
+/** Redacts every string in a parsed JSON value, keeping its structure. */
+function redactDeep(value: unknown): unknown {
+  if (typeof value === 'string') return redactSensitiveText(value);
+  if (Array.isArray(value)) return value.map(redactDeep);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item)]));
+  }
+  return value;
+}
+
+/**
+ * Redacts JSON text structurally. A regex over the raw text could consume quotes or braces and corrupt the JSON.
+ * Returns null when the text is not valid JSON, so the caller can drop it rather than keep unredacted content.
+ */
+function redactJsonText(raw: string): string | null {
+  try {
+    return JSON.stringify(redactDeep(JSON.parse(raw)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Migration 2 has two parts. The index matches the query that reads recent observations by project and id.
+ * The redaction brings rows written before the F1 and F2 fixes up to the current redaction rules. Rows are
+ * updated in place and kept. The update triggers rewrite the FTS index.
+ */
+function migrateToV2(db: DatabaseSync): void {
+  db.exec('CREATE INDEX IF NOT EXISTS observations_project_id_idx ON observations(project_id, id)');
+
+  const sessions = db.prepare('SELECT id, prompt, summary_json FROM sessions').all() as Array<
+    { id: string; prompt: string; summary_json: string | null }
+  >;
+  const updateSession = db.prepare('UPDATE sessions SET prompt = ?, summary_json = ? WHERE id = ?');
+  for (const row of sessions) {
+    const prompt = redactSensitiveText(row.prompt);
+    const summaryJson = row.summary_json === null ? null : redactJsonText(row.summary_json);
+    if (prompt !== row.prompt || summaryJson !== row.summary_json) updateSession.run(prompt, summaryJson, row.id);
+  }
+
+  const observations = db.prepare('SELECT id, tool_name, title, narrative, facts, files FROM observations').all() as Array<{
+    id: number; tool_name: string; title: string; narrative: string; facts: string; files: string;
+  }>;
+  const updateObservation = db.prepare(
+    'UPDATE observations SET tool_name = ?, title = ?, narrative = ?, facts = ?, files = ? WHERE id = ?',
+  );
+  for (const row of observations) {
+    const toolName = redactSensitiveText(row.tool_name);
+    const title = redactSensitiveText(row.title);
+    const narrative = redactSensitiveText(row.narrative);
+    const facts = redactJsonText(row.facts) ?? '[]';
+    const files = redactJsonText(row.files) ?? '[]';
+    if (toolName !== row.tool_name || title !== row.title || narrative !== row.narrative
+      || facts !== row.facts || files !== row.files) {
+      updateObservation.run(toolName, title, narrative, facts, files, row.id);
+    }
+  }
+}
+
+const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
+  { version: 1, up: (db) => db.exec(SCHEMA_V1) },
+  { version: 2, up: migrateToV2 },
+];
 
 function parseJson<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback;
@@ -67,59 +188,33 @@ export class MemoryStore implements MemoryRepository {
     this.db = new DatabaseSync(databasePath);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
     if (databasePath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS sessions (
-        id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL,
-        cwd TEXT,
-        agent TEXT,
-        started_at TEXT NOT NULL,
-        ended_at TEXT,
-        prompt TEXT NOT NULL,
-        summary_json TEXT,
-        UNIQUE(id, project_id)
-      );
-      CREATE INDEX IF NOT EXISTS sessions_project_started_idx ON sessions(project_id, started_at DESC);
+    this.migrate();
+  }
 
-      CREATE TABLE IF NOT EXISTS observations (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        project_id TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        tool_name TEXT NOT NULL,
-        type TEXT NOT NULL,
-        title TEXT NOT NULL,
-        narrative TEXT NOT NULL,
-        facts TEXT NOT NULL,
-        files TEXT NOT NULL,
-        raw_tokens INTEGER NOT NULL,
-        tokens INTEGER NOT NULL,
-        embedding_json TEXT,
-        FOREIGN KEY(session_id, project_id) REFERENCES sessions(id, project_id) ON DELETE CASCADE
-      );
-      CREATE INDEX IF NOT EXISTS observations_project_created_idx ON observations(project_id, created_at DESC);
-      CREATE INDEX IF NOT EXISTS observations_session_idx ON observations(session_id, id);
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS observations_fts USING fts5(
-        title, narrative, facts, files,
-        content='observations', content_rowid='id',
-        tokenize='unicode61 remove_diacritics 2'
-      );
-      CREATE TRIGGER IF NOT EXISTS observations_ai AFTER INSERT ON observations BEGIN
-        INSERT INTO observations_fts(rowid, title, narrative, facts, files)
-        VALUES (new.id, new.title, new.narrative, new.facts, new.files);
-      END;
-      CREATE TRIGGER IF NOT EXISTS observations_ad AFTER DELETE ON observations BEGIN
-        INSERT INTO observations_fts(observations_fts, rowid, title, narrative, facts, files)
-        VALUES ('delete', old.id, old.title, old.narrative, old.facts, old.files);
-      END;
-      CREATE TRIGGER IF NOT EXISTS observations_au AFTER UPDATE ON observations BEGIN
-        INSERT INTO observations_fts(observations_fts, rowid, title, narrative, facts, files)
-        VALUES ('delete', old.id, old.title, old.narrative, old.facts, old.files);
-        INSERT INTO observations_fts(rowid, title, narrative, facts, files)
-        VALUES (new.id, new.title, new.narrative, new.facts, new.files);
-      END;
-    `);
+  /**
+   * Applies each pending migration in its own transaction and records the version in PRAGMA user_version.
+   * The version is read again inside the lock, so two processes opening an old database cannot run a step twice.
+   */
+  private migrate(): void {
+    const readVersion = (): number => (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    const initial = readVersion();
+    if (initial > SCHEMA_VERSION) {
+      throw new Error(`Database schema version ${initial} is newer than this build supports (${SCHEMA_VERSION}). Upgrade agent-memory-kit before opening it.`);
+    }
+    for (const migration of MIGRATIONS) {
+      if (migration.version <= initial) continue;
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        if (readVersion() < migration.version) {
+          migration.up(this.db);
+          this.db.exec(`PRAGMA user_version = ${migration.version}`);
+        }
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    }
   }
 
   close(): void { this.db.close(); }
@@ -226,4 +321,3 @@ export class MemoryStore implements MemoryRepository {
     return { rawTokens: row.raw, compressedTokens: row.compressed };
   }
 }
-

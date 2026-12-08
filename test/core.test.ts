@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { estimateTokens } from '../src/core/token-estimator.js';
 import { redactSensitiveText, removePrivateBlocks } from '../src/core/redaction.js';
 import { MemoryStore } from '../src/storage/sqlite-store.js';
@@ -260,4 +264,66 @@ test('session summary is built from its own observations even after 200 newer pr
   await memory.completeSession('early');
   assert.deepEqual(compressor.summarizedSessionIds, [['early']]);
   store.close();
+});
+
+function withDatabase(run: (database: string) => void): void {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-memory-schema-'));
+  try {
+    run(join(directory, 'memory.db'));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function schemaVersion(database: string): number {
+  const raw = new DatabaseSync(database);
+  try {
+    return (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  } finally {
+    raw.close();
+  }
+}
+
+test('a new database records its schema version', () => {
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    assert.equal(schemaVersion(database), 2);
+  });
+});
+
+test('opening a pre-fix database redacts stored prompts, summaries and observations in place', () => {
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    const raw = new DatabaseSync(database);
+    raw.exec('PRAGMA user_version = 1');
+    raw.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt, summary_json)
+      VALUES ('old', 'legacy', NULL, NULL, '2026-01-01T00:00:00Z', 'Rotate AKIAIOSFODNN7EXAMPLE today', ?)`)
+      .run(JSON.stringify({ request: 'Rotate AKIAIOSFODNN7EXAMPLE', investigated: [], learned: [], completed: [], nextSteps: [] }));
+    raw.prepare(`INSERT INTO observations(session_id, project_id, created_at, tool_name, type, title, narrative, facts, files, raw_tokens, tokens)
+      VALUES ('old', 'legacy', '2026-01-01T00:00:00Z', 'Edit', 'other', 'Key AKIAIOSFODNN7EXAMPLE used', 'Updated config', ?, '[]', 1, 1)`)
+      .run(JSON.stringify(['AKIAIOSFODNN7EXAMPLE in facts']));
+    raw.close();
+
+    const store = new MemoryStore(database);
+    const session = store.getSession('old');
+    const observation = store.recentObservations('legacy', 1)[0];
+    const hits = store.keywordSearch('legacy', '"used"', 5);
+    store.close();
+
+    const serialized = JSON.stringify([session, observation]);
+    assert.doesNotMatch(serialized, /AKIAIOSFODNN7EXAMPLE/);
+    assert.match(serialized, /REDACTED/);
+    assert.equal(hits.length, 1, 'FTS must stay in sync after in-place redaction');
+    assert.equal(schemaVersion(database), 2);
+  });
+});
+
+test('opening a database written by a newer build is refused', () => {
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    const raw = new DatabaseSync(database);
+    raw.exec('PRAGMA user_version = 99');
+    raw.close();
+    assert.throws(() => new MemoryStore(database), /newer than this build supports/);
+  });
 });
