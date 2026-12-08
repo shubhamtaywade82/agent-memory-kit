@@ -211,3 +211,28 @@ test('Claude Code lifecycle hooks persist an event across fresh processes', () =
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+test('MCP negotiates a supported protocol version and falls back to the latest', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-memory-protocol-'));
+  try {
+    const initialize = (id: number, protocolVersion?: string) => JSON.stringify({
+      jsonrpc: '2.0', id, method: 'initialize',
+      params: { ...(protocolVersion === undefined ? {} : { protocolVersion }), capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+    });
+    const response = spawnSync(process.execPath, [mcp], {
+      encoding: 'utf8',
+      input: `${[initialize(1, '2025-03-26'), initialize(2, '1999-01-01'), initialize(3)].join('\n')}\n`,
+      env: { ...process.env, AGENT_MEMORY_DB: join(directory, 'memory.db'), AGENT_MEMORY_PROJECT_ID: 'protocol-test' },
+    });
+    assert.equal(response.status, 0, response.stderr);
+    const versions = new Map(response.stdout.trim().split('\n').map((line) => {
+      const message = JSON.parse(line) as { id: number; result: { protocolVersion: string } };
+      return [message.id, message.result.protocolVersion] as const;
+    }));
+    assert.equal(versions.get(1), '2025-03-26');
+    assert.equal(versions.get(2), '2025-06-18');
+    assert.equal(versions.get(3), '2025-06-18');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

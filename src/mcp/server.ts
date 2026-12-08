@@ -6,6 +6,9 @@ import { safeStringify } from '../core/redaction.js';
 const memory = createMemoryFromEnv();
 const defaultProjectId = process.env.AGENT_MEMORY_PROJECT_ID ?? process.cwd();
 const serverInfo = { name: 'agent-memory-kit', version: '0.1.0' };
+// Revisions this server implements. The tool semantics are identical across them.
+const supportedProtocolVersions: readonly string[] = ['2025-06-18', '2025-03-26'];
+const latestProtocolVersion: string = supportedProtocolVersions[0] ?? '2025-06-18';
 
 function resultText(value: unknown) {
   return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
@@ -76,8 +79,11 @@ async function handle(message: Record<string, unknown>): Promise<void> {
   if (typeof method !== 'string') return;
   if (method === 'notifications/initialized' || method.startsWith('notifications/')) return;
   if (method === 'initialize') {
+    // Echo the client's version when this server supports it. Otherwise answer with the latest version it speaks.
+    const requested = (message.params as { protocolVersion?: unknown } | undefined)?.protocolVersion;
+    const protocolVersion = typeof requested === 'string' && supportedProtocolVersions.includes(requested) ? requested : latestProtocolVersion;
     write({ jsonrpc: '2.0', id, result: {
-      protocolVersion: '2025-06-18',
+      protocolVersion,
       capabilities: { tools: { listChanged: false } },
       serverInfo,
       instructions: 'Use mem_index first, mem_search for candidate IDs, and mem_get only for the details needed. Memory is project-scoped.',
