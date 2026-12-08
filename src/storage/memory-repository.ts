@@ -24,6 +24,8 @@ export interface MemoryRepository {
   recentObservations(projectId: string, limit?: number): Observation[];
   /** The newest `limit` observations of one session, oldest first. Scoped by session, not by project window. */
   sessionObservations(projectId: string, sessionId: string, limit?: number): Observation[];
+  /** Deletes a session and its observations. Returns false when the session does not exist in that project. */
+  deleteSession(sessionId: string, projectId: string): boolean;
   lastSummary(projectId: string): Session | null;
   tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number };
 }

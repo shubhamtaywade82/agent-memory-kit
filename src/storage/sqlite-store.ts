@@ -308,6 +308,13 @@ export class MemoryStore implements MemoryRepository {
     return rows.map(mapObservation);
   }
 
+  deleteSession(sessionId: string, projectId: string): boolean {
+    // Observations go with the session through the foreign-key cascade. The delete trigger removes their FTS rows.
+    // The project_id predicate stops a caller from deleting another project's session by its ID.
+    const result = this.db.prepare('DELETE FROM sessions WHERE id = ? AND project_id = ?').run(sessionId, projectId);
+    return Number(result.changes) > 0;
+  }
+
   lastSummary(projectId: string): Session | null {
     const row = this.db.prepare(`SELECT * FROM sessions
       WHERE project_id = ? AND summary_json IS NOT NULL

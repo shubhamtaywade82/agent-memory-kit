@@ -59,6 +59,11 @@ export class MemoryService {
     };
   }
 
+  /** Deletes one session and its observations within a project. Returns false when no such session exists there. */
+  deleteSession(sessionId: string, projectId: string): boolean {
+    return this.store.deleteSession(sessionId, projectId);
+  }
+
   async recordToolEvent(event: ToolEventInput): Promise<Observation | null> {
     if (MEMORY_TOOLS.test(event.toolName.trim())) return null;
     const session = this.store.getSession(event.sessionId);

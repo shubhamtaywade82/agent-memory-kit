@@ -350,3 +350,26 @@ test('recordToolEvent rejects an occurredAt that is not an ISO-8601 timestamp', 
   );
   store.close();
 });
+
+test('a session and its observations can be deleted, and their full-text entries go with them', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'doomed', projectId: 'delete-demo', prompt: 'Temporary work' });
+  await memory.recordToolEvent({ sessionId: 'doomed', projectId: 'delete-demo', toolName: 'Edit', input: 'edit', output: 'unique-marker-zebra changed' });
+  assert.equal((await memory.search({ projectId: 'delete-demo', query: 'zebra', limit: 5 })).length, 1);
+
+  assert.equal(memory.deleteSession('doomed', 'delete-demo'), true);
+  assert.equal(store.getSession('doomed'), null);
+  assert.equal((await memory.search({ projectId: 'delete-demo', query: 'zebra', limit: 5 })).length, 0);
+  assert.equal(memory.deleteSession('doomed', 'delete-demo'), false, 'a second delete finds nothing');
+  store.close();
+});
+
+test('deleteSession cannot delete a session that belongs to another project', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'owned', projectId: 'project-a', prompt: 'Work in A' });
+  assert.equal(memory.deleteSession('owned', 'project-b'), false);
+  assert.ok(store.getSession('owned'));
+  store.close();
+});
