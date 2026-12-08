@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { StoredRecordError } from '../src/storage/stored-values.js';
 
 // AMK-003. Each previous-version database is built from the SQL fixtures, not from the migration code under test.
 const FIXTURES = fileURLToPath(new URL('../../test/fixtures/', import.meta.url));
+const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 const CURRENT_VERSION = 4;
 
 // What the migration must quarantine from seed-v1.sql. Every previous version starts from the same seed rows.
@@ -86,6 +88,22 @@ for (const version of [0, 1, 2, 3] as const) {
     }
   });
 }
+
+test('AMK-003: stats reports quarantined records by table and reason, so the count is visible to operators', () => {
+  const ws = workspace();
+  try {
+    buildPreviousVersion(ws.path, 1);
+    const result = spawnSync(process.execPath, [CLI, 'stats', '--project', 'fixture'], {
+      encoding: 'utf8',
+      env: { ...process.env, AGENT_MEMORY_DB: ws.path },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const stats = JSON.parse(result.stdout) as { quarantined?: unknown };
+    assert.deepEqual(stats.quarantined, EXPECTED_QUARANTINE);
+  } finally {
+    ws.cleanup();
+  }
+});
 
 test('AMK-003: reopening a migrated database quarantines nothing new', () => {
   const ws = workspace();

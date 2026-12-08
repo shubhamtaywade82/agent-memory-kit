@@ -87,7 +87,7 @@ async function main(): Promise<void> {
         break;
       }
       case 'stats':
-        process.stdout.write(`${JSON.stringify(memory.tokenTotals(projectId), null, 2)}\n`);
+        process.stdout.write(`${JSON.stringify({ ...memory.tokenTotals(projectId), quarantined: memory.quarantineSummary() }, null, 2)}\n`);
         break;
       default:
         help();

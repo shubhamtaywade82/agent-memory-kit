@@ -243,6 +243,11 @@ export class MemoryService {
     return this.store.getObservations(ids.slice(0, 50), projectId);
   }
 
+  /** Records moved to quarantine by the schema migration, by table and reason. Database-wide, because migrations are. */
+  quarantineSummary(): Array<{ sourceTable: string; reason: string; count: number }> {
+    return this.store.quarantineSummary();
+  }
+
   tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number; savedTokens: number; savingsPercent: number } {
     const totals = this.store.tokenTotals(projectId);
     const savedTokens = Math.max(0, totals.rawTokens - totals.compressedTokens);
