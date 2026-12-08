@@ -10,6 +10,10 @@ export interface OllamaEmbeddingOptions {
 export class OllamaEmbeddingProvider implements EmbeddingProvider {
   constructor(private readonly options: OllamaEmbeddingOptions) {}
 
+  get model(): string {
+    return this.options.model;
+  }
+
   async embed(text: string): Promise<number[]> {
     const response = await fetch(`${(this.options.baseUrl ?? 'http://127.0.0.1:11434').replace(/\/$/, '')}/api/embed`, {
       method: 'POST',

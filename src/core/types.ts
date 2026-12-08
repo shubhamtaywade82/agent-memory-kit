@@ -92,6 +92,8 @@ export interface ObservationCompressor {
 }
 
 export interface EmbeddingProvider {
+  /** Identifies the model that produced the vectors. Vectors from a different model are never compared. */
+  readonly model: string;
   embed(text: string): Promise<number[]>;
 }
 

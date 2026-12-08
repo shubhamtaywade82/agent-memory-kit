@@ -59,11 +59,21 @@ export class MemoryService {
     };
   }
 
+  /** Deletes one session and its observations within a project. Returns false when no such session exists there. */
+  deleteSession(sessionId: string, projectId: string): boolean {
+    return this.store.deleteSession(sessionId, projectId);
+  }
+
   async recordToolEvent(event: ToolEventInput): Promise<Observation | null> {
     if (MEMORY_TOOLS.test(event.toolName.trim())) return null;
     const session = this.store.getSession(event.sessionId);
     if (!session) throw new Error(`Unknown session: ${event.sessionId}. Start the session before recording tool events.`);
     if (session.projectId !== event.projectId) throw new Error('Tool event projectId does not match its session');
+    const occurredAt = event.occurredAt ?? new Date().toISOString();
+    const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+    if (!isoPattern.test(occurredAt) || Number.isNaN(Date.parse(occurredAt))) {
+      throw new Error('occurredAt must be an ISO-8601 timestamp');
+    }
 
     const sanitized: ToolEventInput = {
       ...event,
@@ -98,12 +108,12 @@ export class MemoryService {
     return this.store.addObservation({
       sessionId: event.sessionId,
       projectId: event.projectId,
-      toolName: event.toolName,
+      toolName: redactSensitiveText(event.toolName).slice(0, 200),
       draft,
       rawTokens: sizes.rawTokens,
       tokens: sizes.tokens,
-      createdAt: event.occurredAt ?? new Date().toISOString(),
-      ...(embedding ? { embedding } : {}),
+      createdAt: occurredAt,
+      ...(embedding && this.embeddings ? { embedding, embeddingModel: this.embeddings.model } : {}),
     });
   }
 
@@ -145,7 +155,7 @@ export class MemoryService {
     if (this.embeddings) {
       try {
         const queryVector = await this.embeddings.embed(input.query);
-        for (const row of this.store.vectorRows(input.projectId)) {
+        for (const row of this.store.vectorRows(input.projectId, this.embeddings.model, queryVector.length)) {
           const distance = cosineDistance(queryVector, row.embedding);
           if (distance <= (input.maxDistance ?? 0.85)) vector.push({ id: row.id, distance });
         }

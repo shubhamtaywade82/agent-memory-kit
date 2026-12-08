@@ -20,17 +20,32 @@ Initial prototype import from the Agent Memory Kit v0.1.0 archive. Changes made 
 
 ### Changed
 
-- `MemoryRepository` gains `sessionObservations`. Implementers outside this repository must add it.
+- The schema is at version 3, recorded in `PRAGMA user_version`. A database written by a newer build is refused.
+- `MemoryStore.updateEmbedding` is removed. It wrote vectors with no model tag. Vectors are now stored with their model and dimension.
+- `EmbeddingProvider` has a `model` property. Implementers outside this repository must add it.
+- `MemoryRepository` gains `sessionObservations` and `deleteSession`. Implementers outside this repository must add both.
 - The MCP server rejects a tool-call `projectId` that differs from its configured project scope. Clients that sent a different project now receive a tool error.
+- The Claude Code `Stop` hook no longer writes a session summary. The summary is written at `SessionEnd`.
 
 ### Fixed
 
 Each fix was written as a failing test first, then the code change.
 
-- **F1:** session prompts and compressor summaries are redacted before they are persisted. Rows written before this fix still contain raw prompts and summaries. Delete those databases, or wait for a migration.
+- **F1:** session prompts and compressor summaries are redacted before they are persisted. Opening a database from before this fix redacts its existing prompts, summaries and observations in place. Rows are kept.
 - **F2:** redaction covers AWS access key IDs, Google API keys, JWTs and URL-embedded credentials. The replacer no longer writes match offsets into redacted output.
 - **F3:** a session summary is built from that session's own observations, not from a project-wide window. A session with more than 200 observations is summarized from its newest 200.
 - **F4:** the MCP server's project scope comes from its configuration (`AGENT_MEMORY_PROJECT_ID`, or the working directory). A tool call can repeat that scope but cannot select another project. Scope is not authentication.
+- **F5:** recalled memory is injected inside an evidence block marked untrusted. Stored text cannot close that block.
+- **F6:** the schema is versioned. Migrations run in transactions, and each step is recorded in the database.
+- **F7 (in part):** `MemoryService.deleteSession` deletes a session and its observations within one project. Retention and export are not implemented.
+- **F10:** the `Stop` hook no longer regenerates the summary on every turn.
+- **F12:** tool names are redacted. `occurredAt` must be an ISO-8601 timestamp. Recent-observation reads have an index that matches their query.
+- **F9 (partial):** each vector is stored with its embedding model and dimension. Semantic search compares only vectors that match the query's model and dimension. Vectors written before this release have no model tag and are not used until they are re-embedded. Embedder failures during search still fall back to keyword search silently.
+- **F11 (partial):** reopening a session records the prompt of the new run. The summary is still cleared on reopen.
+- **F13:** malformed MCP input gets a JSON-RPC error instead of silence.
+- **F14:** the server echoes a supported requested protocol version (`2025-06-18` or `2025-03-26`). Otherwise it answers with `2025-06-18`.
+- **F18:** the rule-based summary takes next steps only from explicit `TODO:`, `FIXME:`, `NEXT:` and `follow-up:` markers in recorded evidence.
+- **F17 (partial):** two tests check the OpenAI-compatible request and response handling against a local stand-in. No live model endpoint has been tested.
 - Redaction stays linear on large input. A URL-scheme pattern had been quadratic.
 
 ### Known issues
@@ -38,7 +53,13 @@ Each fix was written as a failing test first, then the code change.
 These are open in this release. Full details and reproduction steps are in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md).
 
 - **Authentication:** not implemented. Any process that can open the database file has full access.
-- **F5–F20:** see the audit for recalled-memory labelling, schema versioning, deletion and retention, search scale, and other items.
+- **F8:** semantic search still loads and scores every vector in the project on each query. A vector index is needed.
+- **F11 (summary):** reopening a session still clears its previous summary. Whether it should keep it until the session completes is undecided.
+- **F15:** project identity still defaults to the working directory. The Agentic SDLC Kit decides stable identity (DR-4).
+- **F17 (live):** no live Ollama or OpenAI-compatible endpoint has been run.
+- **F20:** there is still no lint or format configuration. Adding one means adding dev dependencies.
+- **F7 (retention and export):** not implemented. Only session deletion exists.
+- **Pre-fix data:** opening a database from before the F1 and F2 fixes redacts it in place. Vectors from before the F9 change need re-embedding.
 
 ### Not yet published
 

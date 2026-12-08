@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { estimateTokens } from '../src/core/token-estimator.js';
 import { redactSensitiveText, removePrivateBlocks } from '../src/core/redaction.js';
 import { MemoryStore } from '../src/storage/sqlite-store.js';
 import { MemoryService } from '../src/core/memory-service.js';
-import { RuleBasedCompressor } from '../src/providers/compressor.js';
+import { OpenAICompatibleCompressor, RuleBasedCompressor } from '../src/providers/compressor.js';
+import { createServer } from 'node:http';
 
 test('token estimator returns a conservative positive estimate', () => {
   assert.equal(estimateTokens(''), 0);
@@ -124,7 +129,7 @@ test('stored observations contain redacted credentials, not original secrets', a
 
 test('semantic candidates can be retrieved without a keyword match', async () => {
   const store = new MemoryStore(':memory:');
-  const embeddings = { embed: async (_text: string) => [1, 0, 0] };
+  const embeddings = { model: 'stub-model', embed: async (_text: string) => [1, 0, 0] };
   const memory = new MemoryService(store, new RuleBasedCompressor(), embeddings);
   memory.startSession({ sessionId: 's5', projectId: 'vector-demo', prompt: 'Explore authentication' });
   const saved = await memory.recordToolEvent({
@@ -163,6 +168,15 @@ test('reopening the same session clears its previous completed summary', async (
   assert.ok(store.getSession('resume-session')?.summary);
   memory.startSession({ sessionId: 'resume-session', projectId: 'resume-project', prompt: 'Resume task' });
   assert.equal(store.getSession('resume-session')?.summary, null);
+  store.close();
+});
+
+test('reopening a session records the prompt of the new run', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'prompt-resume', projectId: 'resume-prompt', prompt: 'First task' });
+  memory.startSession({ sessionId: 'prompt-resume', projectId: 'resume-prompt', prompt: 'Second task' });
+  assert.equal(store.getSession('prompt-resume')?.prompt, 'Second task');
   store.close();
 });
 
@@ -259,5 +273,207 @@ test('session summary is built from its own observations even after 200 newer pr
   }
   await memory.completeSession('early');
   assert.deepEqual(compressor.summarizedSessionIds, [['early']]);
+  store.close();
+});
+
+test('rule-based summary takes next steps only from explicit markers in evidence', () => {
+  const observation = (id: number, facts: string[]) => ({
+    id, sessionId: 's-next', projectId: 'next-demo', createdAt: '2026-01-01T00:00:00.000Z', toolName: 'Edit',
+    type: 'change' as const, title: `Change ${id}`, narrative: 'Changed billing rounding', facts, files: [],
+    rawTokens: 10, tokens: 5,
+  });
+  const summary = new RuleBasedCompressor().summarize({
+    prompt: 'Fix billing rounding',
+    observations: [
+      observation(1, ['TODO: rotate the billing key after deploy', 'Rounding uses half-even']),
+      observation(2, ['Next, the cache warms up on the first request']),
+    ],
+  });
+  assert.deepEqual(summary.nextSteps, ['rotate the billing key after deploy']);
+});
+
+test('vectors written by one embedding model are not used by another', async () => {
+  const store = new MemoryStore(':memory:');
+  const writer = new MemoryService(store, new RuleBasedCompressor(), { model: 'model-a', embed: async () => [1, 0, 0] });
+  writer.startSession({ sessionId: 's9', projectId: 'model-demo', prompt: 'Explore authentication' });
+  const saved = await writer.recordToolEvent({
+    sessionId: 's9', projectId: 'model-demo', toolName: 'Read',
+    input: 'Read source', output: 'Inspected OAuth refresh token rotation implementation',
+  });
+  assert.ok(saved);
+  const reader = new MemoryService(store, new RuleBasedCompressor(), { model: 'model-b', embed: async () => [1, 0, 0] });
+  const hits = await reader.search({ projectId: 'model-demo', query: 'credential lifecycle semantics', limit: 5 });
+  assert.equal(hits.some((hit) => hit.sources.includes('vector')), false, 'a vector from another model was compared');
+  store.close();
+});
+
+/** Starts a local chat-completions stand-in. No live endpoint is needed to check the wire contract. */
+async function withChatServer(
+  respond: (body: { model?: string; response_format?: unknown }) => { status: number; payload: unknown },
+  run: (baseUrl: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk: Buffer) => { raw += chunk.toString('utf8'); });
+    request.on('end', () => {
+      const reply = respond(JSON.parse(raw) as { model?: string; response_format?: unknown });
+      response.writeHead(reply.status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(reply.payload));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('test server has no port');
+    await run(`http://127.0.0.1:${address.port}/v1`);
+  } finally {
+    server.close();
+  }
+}
+
+test('OpenAI-compatible compressor sends a chat-completions request and parses the observation', async () => {
+  let path = '';
+  let sent: { model?: string; response_format?: unknown } = {};
+  await withChatServer(
+    (body) => {
+      sent = body;
+      return {
+        status: 200,
+        payload: { choices: [{ message: { content: JSON.stringify({ type: 'change', title: 'Changed tax rate', narrative: 'Changed the tax rate to 5 percent', facts: ['Rate is 5 percent'], files: ['src/tax.ts'] }) } }] },
+      };
+    },
+    async (baseUrl) => {
+      const compressor = new OpenAICompatibleCompressor({ baseUrl, model: 'test-model', timeoutMs: 5_000 });
+      path = new URL(`${baseUrl}/chat/completions`).pathname;
+      const draft = await compressor.compress({ sessionId: 's-llm', projectId: 'p-llm', toolName: 'Edit', input: 'edit tax', output: 'changed rate' });
+      assert.equal(draft.title, 'Changed tax rate');
+      assert.deepEqual(draft.files, ['src/tax.ts']);
+    },
+  );
+  assert.equal(path, '/v1/chat/completions');
+  assert.equal(sent.model, 'test-model');
+  assert.deepEqual(sent.response_format, { type: 'json_object' });
+});
+
+test('OpenAI-compatible compressor rejects a non-200 response so the caller can fall back', async () => {
+  await withChatServer(
+    () => ({ status: 500, payload: { error: 'upstream unavailable' } }),
+    async (baseUrl) => {
+      const compressor = new OpenAICompatibleCompressor({ baseUrl, model: 'test-model', timeoutMs: 5_000 });
+      await assert.rejects(
+        compressor.compress({ sessionId: 's-llm', projectId: 'p-llm', toolName: 'Edit', input: 'edit', output: 'changed' }),
+        /failed \(500\)/,
+      );
+    },
+  );
+});
+
+function withDatabase(run: (database: string) => void): void {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-memory-schema-'));
+  try {
+    run(join(directory, 'memory.db'));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function schemaVersion(database: string): number {
+  const raw = new DatabaseSync(database);
+  try {
+    return (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  } finally {
+    raw.close();
+  }
+}
+
+test('a new database records its schema version', () => {
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    assert.equal(schemaVersion(database), 3);
+  });
+});
+
+test('opening a pre-fix database redacts stored prompts, summaries and observations in place', () => {
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    const raw = new DatabaseSync(database);
+    // A real pre-fix database has neither the v3 columns nor the v3 version, so the simulation removes both.
+    raw.exec('ALTER TABLE observations DROP COLUMN embedding_model; ALTER TABLE observations DROP COLUMN embedding_dim;');
+    raw.exec('PRAGMA user_version = 1');
+    raw.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt, summary_json)
+      VALUES ('old', 'legacy', NULL, NULL, '2026-01-01T00:00:00Z', 'Rotate AKIAIOSFODNN7EXAMPLE today', ?)`)
+      .run(JSON.stringify({ request: 'Rotate AKIAIOSFODNN7EXAMPLE', investigated: [], learned: [], completed: [], nextSteps: [] }));
+    raw.prepare(`INSERT INTO observations(session_id, project_id, created_at, tool_name, type, title, narrative, facts, files, raw_tokens, tokens)
+      VALUES ('old', 'legacy', '2026-01-01T00:00:00Z', 'Edit', 'other', 'Key AKIAIOSFODNN7EXAMPLE used', 'Updated config', ?, '[]', 1, 1)`)
+      .run(JSON.stringify(['AKIAIOSFODNN7EXAMPLE in facts']));
+    raw.close();
+
+    const store = new MemoryStore(database);
+    const session = store.getSession('old');
+    const observation = store.recentObservations('legacy', 1)[0];
+    const hits = store.keywordSearch('legacy', '"used"', 5);
+    store.close();
+
+    const serialized = JSON.stringify([session, observation]);
+    assert.doesNotMatch(serialized, /AKIAIOSFODNN7EXAMPLE/);
+    assert.match(serialized, /REDACTED/);
+    assert.equal(hits.length, 1, 'FTS must stay in sync after in-place redaction');
+    assert.equal(schemaVersion(database), 3);
+  });
+});
+
+test('opening a database written by a newer build is refused', () => {
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    const raw = new DatabaseSync(database);
+    raw.exec('PRAGMA user_version = 99');
+    raw.close();
+    assert.throws(() => new MemoryStore(database), /newer than this build supports/);
+  });
+});
+
+test('tool names are redacted before they are stored', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'tool-name', projectId: 'tool-name-demo', prompt: 'Run tool' });
+  const saved = await memory.recordToolEvent({
+    sessionId: 'tool-name', projectId: 'tool-name-demo', toolName: 'Shell token=plain-secret-value', input: 'run', output: 'ok',
+  });
+  assert.ok(saved);
+  assert.doesNotMatch(saved.toolName, /plain-secret-value/);
+  store.close();
+});
+
+test('recordToolEvent rejects an occurredAt that is not an ISO-8601 timestamp', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'bad-time', projectId: 'time-demo', prompt: 'Run' });
+  await assert.rejects(
+    memory.recordToolEvent({ sessionId: 'bad-time', projectId: 'time-demo', toolName: 'Edit', input: 'x', output: 'y', occurredAt: 'yesterday' }),
+    /ISO-8601/,
+  );
+  store.close();
+});
+
+test('a session and its observations can be deleted, and their full-text entries go with them', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'doomed', projectId: 'delete-demo', prompt: 'Temporary work' });
+  await memory.recordToolEvent({ sessionId: 'doomed', projectId: 'delete-demo', toolName: 'Edit', input: 'edit', output: 'unique-marker-zebra changed' });
+  assert.equal((await memory.search({ projectId: 'delete-demo', query: 'zebra', limit: 5 })).length, 1);
+
+  assert.equal(memory.deleteSession('doomed', 'delete-demo'), true);
+  assert.equal(store.getSession('doomed'), null);
+  assert.equal((await memory.search({ projectId: 'delete-demo', query: 'zebra', limit: 5 })).length, 0);
+  assert.equal(memory.deleteSession('doomed', 'delete-demo'), false, 'a second delete finds nothing');
+  store.close();
+});
+
+test('deleteSession cannot delete a session that belongs to another project', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'owned', projectId: 'project-a', prompt: 'Work in A' });
+  assert.equal(memory.deleteSession('owned', 'project-b'), false);
+  assert.ok(store.getSession('owned'));
   store.close();
 });

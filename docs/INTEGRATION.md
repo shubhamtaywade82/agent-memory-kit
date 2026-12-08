@@ -23,7 +23,7 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
 - **Limits in standalone use.**
   - Session prompts are redacted before storage (F1). Rows written before that fix are not, so delete such a database before you use it with sensitive prompts.
   - Do not share one database across trust domains. Project scope is not authentication. The MCP server pins its project scope to its configuration (F4).
-  - Back up the database file directly. The package has no backup or delete command (F7).
+  - Back up the database file directly. `MemoryService.deleteSession` removes one session within a project. There is no CLI, MCP, retention or export command (F7 is partly fixed).
 - **Versioning.** Version `0.x`. Breaking changes to exported types may land in any minor release. Pin the tarball version in consuming projects.
 
 ## 2. Agentic SDLC Kit integration mode

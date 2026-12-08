@@ -46,9 +46,23 @@ export class RuleBasedCompressor implements ObservationCompressor {
       investigated: unique(observations.filter((item) => item.type === 'discovery').map((item) => item.title)).slice(0, 12),
       learned: unique(observations.flatMap((item) => item.facts)).slice(0, 16),
       completed: unique(observations.filter((item) => ['change', 'bugfix', 'feature', 'refactor', 'test'].includes(item.type)).map((item) => item.title)).slice(0, 12),
-      nextSteps: [],
+      nextSteps: nextStepsFrom(observations),
     };
   }
+}
+
+const NEXT_STEP_MARKER = /\b(?:TODO|FIXME|NEXT|follow[- ]up)\s*:\s*(.+)/i;
+
+/** Next steps come only from explicit markers in recorded evidence. They are never inferred from prose. */
+function nextStepsFrom(observations: Observation[]): string[] {
+  const steps: string[] = [];
+  for (const observation of observations) {
+    for (const text of [...observation.facts, observation.narrative]) {
+      const step = NEXT_STEP_MARKER.exec(text)?.[1]?.trim().slice(0, 200);
+      if (step) steps.push(step);
+    }
+  }
+  return unique(steps).slice(0, 8);
 }
 
 export interface OpenAICompatibleOptions {

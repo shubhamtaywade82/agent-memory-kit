@@ -2,7 +2,7 @@
 
 ## Status
 
-Agent Memory Kit `0.1.0` is a prototype. It has no support commitment and no security release process. Do not use it with a database shared across trust domains. Authentication is not implemented, so any process that can open the database file has full access. Defects F5–F20 in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md) §5 remain open.
+Agent Memory Kit `0.1.0` is a prototype. It has no support commitment and no security release process. Do not use it with a database shared across trust domains. Authentication is not implemented, so any process that can open the database file has full access. Of the audit defects F5–F20 in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md) §5, F5, F6, F10, F12 and F13 are fixed, and F7 is fixed for session deletion only. F8, F9, F11, F14, F15, F17, F18 and F20 remain open. Retention and export are not implemented.
 
 F1, F2, F3 and F4 are fixed in the source. F4 limits which project an MCP caller can select. It is not authentication. A database written before the F1 fix still holds unredacted session prompts and summaries. Delete that database, or wait for a migration, before you use it with sensitive prompts.
 
@@ -23,7 +23,7 @@ Reports are acknowledged on a best-effort basis. There is no response-time commi
 | Data | Stored | Redacted before storage |
 | --- | --- | --- |
 | Tool-event observations (title, narrative, facts, file paths) | Yes, in a local SQLite file | Yes, for the supported credential formats. Redaction is pattern-based and is not a guarantee |
-| Tool name | Yes | No (F12) |
+| Tool name | Yes | Yes (F12). Capped at 200 characters |
 | Session prompt | Yes, and it is re-injected at the next session start | Yes. Rows written before the F1 fix are not redacted |
 | Session summary | Yes | Yes. Rows written before the F1 fix are not redacted |
 | Raw tool input and output | No. Only truncated, redacted, compressed observations are stored | Yes |
