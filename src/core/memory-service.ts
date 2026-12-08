@@ -137,6 +137,8 @@ export class MemoryService {
     if (this.embeddings) {
       try { embedding = await this.embeddings.embed([draft.title, draft.narrative, ...draft.facts].join('\n')); }
       catch { /* Keyword search remains available when the local embedding model is unavailable. */ }
+      // A non-finite component would be stored as null, and the store cannot read that back. Keep the text, drop the vector.
+      if (embedding && !embedding.every(Number.isFinite)) embedding = undefined;
     }
     return this.store.addObservation({
       sessionId: event.sessionId,
