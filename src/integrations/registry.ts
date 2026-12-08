@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ServerSpec } from '../contracts/adapter.js';
 import {
   type JsonObject, mergeMcpServers, mergeOpencode, objectAt, removeMcpServer, removeOpencodeServer,
 } from './shared/json-config.js';
@@ -9,15 +10,9 @@ export type HostId = (typeof HOST_IDS)[number];
 
 export const SERVER_NAME = 'agent-memory';
 
-export interface ServerSpec {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-}
-
 /**
- * Config-level definition of one host. Native lifecycle capture is a separate concern
- * and is not implied by registration. Each host's own adapter replaces this in HOST-003..006.
+ * Data-level definition of one host's MCP config. Native lifecycle capture is a separate concern and is not implied by
+ * registration. `configurationFor` (configurations.ts) turns each definition into the HostConfigurationAdapter contract.
  */
 export interface HostDefinition {
   readonly id: HostId;
@@ -37,7 +32,7 @@ export interface HostDefinition {
 }
 
 function mcpServersEntry(server: ServerSpec): JsonObject {
-  return { command: server.command, args: server.args, env: server.env };
+  return { command: server.command, args: [...server.args], env: { ...server.env } };
 }
 
 /** Claude Code, Cursor and Antigravity keep the kit entry under `mcpServers`. */

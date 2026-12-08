@@ -1,0 +1,252 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { configurationFor } from '../src/integrations/configurations.js';
+import { HOST_IDS } from '../src/integrations/registry.js';
+import { serverSpec } from '../src/integrations/shared/server-spec.js';
+import { installHost } from '../src/integrations/shared/install.js';
+import { doctor, hostStatus, uninstallHost } from '../src/integrations/manager.js';
+
+// HOST-003: every host is reached through one configuration contract. Claude Code owns two files (MCP entry and hooks).
+
+function project(): { root: string; cleanup: () => void } {
+  const root = mkdtempSync(join(tmpdir(), 'amk-adapter-'));
+  return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/** Every regular file under the root, keyed by its path relative to the root. */
+function snapshot(root: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const walk = (directory: string): void => {
+    for (const name of readdirSync(directory)) {
+      const full = join(directory, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else files[full.slice(root.length)] = readFileSync(full, 'utf8');
+    }
+  };
+  walk(root);
+  return files;
+}
+
+function readJson(path: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+}
+
+test('every host declares its config files, and every gitignore entry is one of them', () => {
+  for (const id of HOST_IDS) {
+    const adapter = configurationFor(id);
+    assert.ok(adapter.relativeConfigPaths.length > 0, `${id} declares no config files`);
+    assert.ok(adapter.gitignoreEntries.length > 0, `${id} lists no gitignore entry`);
+    for (const entry of adapter.gitignoreEntries) {
+      assert.ok(adapter.relativeConfigPaths.includes(entry), `${id}: gitignore entry ${entry} is not a declared config file`);
+    }
+  }
+});
+
+test('claude-code owns the MCP entry and the hooks file, and gitignores only the MCP config', () => {
+  const adapter = configurationFor('claude-code');
+  assert.deepEqual(adapter.relativeConfigPaths, ['.mcp.json', '.claude/settings.local.json']);
+  assert.deepEqual(adapter.gitignoreEntries, ['.mcp.json']);
+});
+
+test('plan returns the writes, hooks first, and touches nothing in the project', () => {
+  const p = project();
+  try {
+    const writes = configurationFor('claude-code').plan(p.root, serverSpec(p.root));
+    assert.deepEqual(writes.map((write) => write.path), [
+      join(p.root, '.claude', 'settings.local.json'),
+      join(p.root, '.mcp.json'),
+    ]);
+    assert.deepEqual(readdirSync(p.root), []);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('a plan after install equals the files on disk, so a dry run shows the real result', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    for (const write of configurationFor('claude-code').plan(p.root, serverSpec(p.root))) {
+      assert.deepEqual(write.doc, readJson(write.path), write.path);
+    }
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('a malformed config makes planning throw, and the file is left exactly as it was', () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, '.mcp.json'), '{');
+    assert.throws(() => configurationFor('claude-code').plan(p.root, serverSpec(p.root)), /not valid JSON/);
+    assert.equal(readFileSync(join(p.root, '.mcp.json'), 'utf8'), '{');
+    assert.equal(existsSync(join(p.root, '.claude')), false);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('inspect reports missing, then installed, then partial when the hooks are gone', () => {
+  const p = project();
+  try {
+    const adapter = configurationFor('claude-code');
+    assert.deepEqual(adapter.inspect(p.root), { hostId: 'claude-code', root: p.root, state: 'missing', configPaths: [] });
+
+    installHost('claude-code', p.root);
+    const installed = adapter.inspect(p.root);
+    assert.equal(installed.state, 'installed');
+    assert.deepEqual(installed.configPaths, [join(p.root, '.mcp.json'), join(p.root, '.claude', 'settings.local.json')]);
+
+    rmSync(join(p.root, '.claude'), { recursive: true });
+    const partial = adapter.inspect(p.root);
+    assert.equal(partial.state, 'partial');
+    assert.deepEqual(partial.configPaths, [join(p.root, '.mcp.json')]);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('a stale hook makes the host stale even when its MCP entry is current', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    const file = join(p.root, '.claude', 'settings.local.json');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(/dist\/src\/adapters\/claude-code-hook\.js/g, 'old/dist/src/adapters/claude-code-hook.js'));
+    const status = hostStatus('claude-code', p.root);
+    assert.equal(status.state, 'stale');
+    assert.equal(status.config, 'installed');
+    assert.equal(status.hooks, 'stale');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('an MCP entry that points at another checkout makes the host stale', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    const file = join(p.root, '.mcp.json');
+    const doc = readJson(file) as { mcpServers: Record<string, { args: string[] }> };
+    const entry = doc.mcpServers['agent-memory'];
+    assert.ok(entry);
+    entry.args = ['/elsewhere/server.js'];
+    writeFileSync(file, JSON.stringify(doc, null, 2));
+    const status = hostStatus('claude-code', p.root);
+    assert.equal(status.config, 'stale');
+    assert.equal(status.hooks, 'installed');
+    assert.equal(status.state, 'stale');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('an unreadable hooks file makes the whole host invalid, and status still reads the MCP entry', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    writeFileSync(join(p.root, '.claude', 'settings.local.json'), '{');
+    const status = hostStatus('claude-code', p.root);
+    assert.equal(status.hooks, 'invalid');
+    assert.equal(status.config, 'installed');
+    assert.equal(status.state, 'invalid');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('uninstall returns a removal (doc null) for each file the kit empties, and writes nothing itself', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    const writes = configurationFor('claude-code').uninstall(p.root);
+    assert.deepEqual(writes.map((write) => write.path).sort(), [
+      join(p.root, '.claude', 'settings.local.json'),
+      join(p.root, '.mcp.json'),
+    ].sort());
+    assert.ok(writes.every((write) => write.doc === null));
+    assert.equal(hostStatus('claude-code', p.root).state, 'installed', 'planning an uninstall must not remove anything');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('uninstall keeps the user hooks and the user MCP servers, and rewrites only the kit entries out', () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, '.mcp.json'), JSON.stringify({ mcpServers: { other: { command: 'other' } } }));
+    installHost('claude-code', p.root);
+    const settingsPath = join(p.root, '.claude', 'settings.local.json');
+    const settings = readJson(settingsPath) as { hooks: Record<string, unknown[]> };
+    settings.hooks.Stop = [{ hooks: [{ type: 'command', command: 'echo user-hook' }] }, ...(settings.hooks.Stop ?? [])];
+    writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+
+    const writes = configurationFor('claude-code').uninstall(p.root);
+    const byPath = Object.fromEntries(writes.map((write) => [write.path, write.doc]));
+    assert.deepEqual(byPath[join(p.root, '.mcp.json')], { mcpServers: { other: { command: 'other' } } });
+    assert.deepEqual(byPath[settingsPath], { hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo user-hook' }] }] } });
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('uninstall of a host that was never installed plans nothing, for every host', () => {
+  const p = project();
+  try {
+    for (const id of HOST_IDS) assert.deepEqual(configurationFor(id).uninstall(p.root), [], id);
+    assert.deepEqual(readdirSync(p.root), []);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('a registry-backed host removes a config its uninstall empties as a null document', () => {
+  const p = project();
+  try {
+    installHost('cursor', p.root);
+    assert.deepEqual(configurationFor('cursor').uninstall(p.root), [{ path: join(p.root, '.cursor', 'mcp.json'), doc: null }]);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('uninstallHost removes the claude-code files it emptied and keeps the directory', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    uninstallHost('claude-code', p.root);
+    assert.equal(existsSync(join(p.root, '.mcp.json')), false);
+    assert.equal(existsSync(join(p.root, '.claude', 'settings.local.json')), false);
+    assert.equal(hostStatus('claude-code', p.root).state, 'missing');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('opencode planning refuses when opencode.jsonc exists, and writes nothing', () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, 'opencode.jsonc'), '{}');
+    assert.throws(() => configurationFor('opencode').plan(p.root, serverSpec(p.root)), /opencode\.jsonc exists/);
+    assert.equal(existsSync(join(p.root, 'opencode.json')), false);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('status and doctor never change a file in the project', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    writeFileSync(join(p.root, '.mcp.json'), '{');
+    const before = snapshot(p.root);
+    for (const id of HOST_IDS) hostStatus(id, p.root);
+    for (const id of HOST_IDS) configurationFor(id).inspect(p.root);
+    doctor(p.root);
+    assert.deepEqual(snapshot(p.root), before);
+  } finally {
+    p.cleanup();
+  }
+});

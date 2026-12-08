@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HOSTS } from '../src/integrations/registry.js';
 import { planClaudeCodeHooks } from '../src/integrations/shared/claude-hooks.js';
-import { serverSpec } from '../src/integrations/shared/install.js';
+import { serverSpec } from '../src/integrations/shared/server-spec.js';
 import {
   GITIGNORE_BLOCK_END,
   GITIGNORE_BLOCK_START,

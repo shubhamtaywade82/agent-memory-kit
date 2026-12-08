@@ -87,6 +87,7 @@ test('a conforming fake adapter emits only events its capabilities support', () 
     capabilities: { ...allCapabilities('unsupported'), promptSubmitted: 'unverified' },
     configuration: {
       relativeConfigPaths: ['fake.json'],
+      gitignoreEntries: ['fake.json'],
       inspect: (root) => ({ hostId: 'fake-host', root, state: 'missing', configPaths: [] }),
       plan: () => [],
       uninstall: () => [],

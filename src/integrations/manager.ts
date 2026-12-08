@@ -1,22 +1,27 @@
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ConfigWrite, HostInstallState } from '../contracts/adapter.js';
+import { configurationFor } from './configurations.js';
+import { type ConfigState, mcpEntryState } from './host-configuration.js';
 import { HOST_IDS, HOSTS, type HostId } from './registry.js';
-import { claudeHookState, claudeSettingsPath, removeClaudeCodeHooks } from './shared/claude-hooks.js';
-import { type InstallReport, installHost, planInstall, serializeConfig, serverEntryPath, serverSpec, trackedWarnings } from './shared/install.js';
+import { claudeHookState } from './shared/claude-hooks.js';
 import {
-  type JsonObject, gitignoreEntryState, planGitignoreRemoval, readConfigObject,
-} from './shared/json-config.js';
+  type InstallReport, installHost, planInstall, serializeConfig, trackedWarnings,
+} from './shared/install.js';
+import { gitignoreEntryState, planGitignoreRemoval } from './shared/json-config.js';
+import { serverEntryPath } from './shared/server-spec.js';
 import { applyFileSteps, type FileStep, type StepResult } from './shared/write-plan.js';
 import { MODE_BITS_ENFORCED, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE } from '../storage/file-modes.js';
-
-/** What a host integration looks like on disk. `absent` means the kit has no entry there. */
-export type ConfigState = 'installed' | 'stale' | 'absent' | 'invalid';
 
 export interface HostListing { id: HostId; label: string; configPath: string; detectionSignals: string[] }
 
 export interface HostStatus {
   hostId: HostId;
+  /** The host's aggregate state, read through its configuration contract. */
+  state: HostInstallState;
+  /** The kit's MCP entry. */
   config: ConfigState;
+  /** Claude Code's lifecycle hooks. Other hosts have none. */
   hooks: ConfigState | 'not-applicable';
   gitignore: 'listed' | 'absent' | 'unreadable';
   detected: boolean;
@@ -49,27 +54,22 @@ export function detectHost(hostId: HostId, root: string): boolean {
   return HOSTS[hostId].detectionSignals.some((signal) => existsSync(join(root, signal)));
 }
 
-/** Compares the kit's own entry with what this checkout would write. Malformed JSON or a malformed shape is `invalid`. */
-function configState(hostId: HostId, root: string): ConfigState {
-  const host = HOSTS[hostId];
-  const path = join(root, host.relativeConfigPath);
-  if (!existsSync(path)) return 'absent';
-  try {
-    const current = host.own(readConfigObject(path), path);
-    if (current === undefined) return 'absent';
-    return JSON.stringify(current) === JSON.stringify(host.entry(serverSpec(root))) ? 'installed' : 'stale';
-  } catch {
-    return 'invalid';
-  }
+/** `listed` only when every entry is listed. `unreadable` when any gitignore block cannot be parsed. */
+function gitignoreState(root: string, entries: readonly string[]): 'listed' | 'absent' | 'unreadable' {
+  const states = entries.map((entry) => gitignoreEntryState(root, entry));
+  if (states.includes('unreadable')) return 'unreadable';
+  return states.every((state) => state === 'listed') ? 'listed' : 'absent';
 }
 
 /** Read-only. Never writes, never creates the memory store. */
 export function hostStatus(hostId: HostId, root: string): HostStatus {
+  const configuration = configurationFor(hostId);
   return {
     hostId,
-    config: configState(hostId, root),
+    state: configuration.inspect(root).state,
+    config: mcpEntryState(HOSTS[hostId], root),
     hooks: hostId === 'claude-code' ? claudeHookState(root) : 'not-applicable',
-    gitignore: gitignoreEntryState(root, HOSTS[hostId].relativeConfigPath),
+    gitignore: gitignoreState(root, configuration.gitignoreEntries),
     detected: detectHost(hostId, root),
   };
 }
@@ -85,41 +85,19 @@ export function installDetectedHosts(root: string): InstallReport[] {
   return hosts.map((hostId) => installHost(hostId, root));
 }
 
-function isEmptyConfig(doc: JsonObject, hostId: HostId): boolean {
-  // OpenCode's `$schema` is added by the installer. On its own it does not justify keeping the file.
-  return Object.keys(doc).filter((key) => !(hostId === 'opencode' && key === '$schema')).length === 0;
+function removalStep(write: ConfigWrite): FileStep {
+  return { path: write.path, content: write.doc === null ? null : serializeConfig(write.doc) };
 }
 
 /**
- * Plans the removal of the kit's entries only: its MCP entry, its Claude Code hooks (matched by script name), and
- * its line in the agent-memory block of .gitignore. Every config is read and validated before any write is planned.
- * A file left empty by the removal is deleted. The memory directory and database are never touched.
+ * Plans the removal of one host's kit entries: the files its configuration contract changes, and its line in the
+ * agent-memory block of .gitignore. The contract reads and validates every file before returning, so a malformed
+ * file is reported and nothing is written. The memory directory and database are never touched.
  */
 function planUninstall(hostId: HostId, root: string): FileStep[] {
-  const host = HOSTS[hostId];
-  const steps: FileStep[] = [];
-
-  const configPath = join(root, host.relativeConfigPath);
-  if (existsSync(configPath)) {
-    const doc = readConfigObject(configPath);
-    const next = host.unmerge(doc, configPath);
-    if (JSON.stringify(next) !== JSON.stringify(doc)) {
-      steps.push({ path: configPath, content: isEmptyConfig(next, hostId) ? null : serializeConfig(next) });
-    }
-  }
-
-  if (hostId === 'claude-code') {
-    const settingsPath = claudeSettingsPath(root);
-    if (existsSync(settingsPath)) {
-      const settings = readConfigObject(settingsPath);
-      const next = removeClaudeCodeHooks(settings, settingsPath);
-      if (JSON.stringify(next) !== JSON.stringify(settings)) {
-        steps.push({ path: settingsPath, content: isEmptyConfig(next, hostId) ? null : serializeConfig(next) });
-      }
-    }
-  }
-
-  const gitignore = planGitignoreRemoval(root, [host.relativeConfigPath]);
+  const configuration = configurationFor(hostId);
+  const steps: FileStep[] = configuration.uninstall(root).map(removalStep);
+  const gitignore = planGitignoreRemoval(root, configuration.gitignoreEntries);
   if (gitignore.changed) {
     steps.push({ path: gitignore.path, content: gitignore.content.trim() === '' ? null : gitignore.content });
   }
@@ -176,7 +154,7 @@ export function doctor(root: string): DoctorCheck[] {
   }
 
   for (const hostId of HOST_IDS) {
-    const state = configState(hostId, root);
+    const state = mcpEntryState(HOSTS[hostId], root);
     const configPath = HOSTS[hostId].relativeConfigPath;
     if (state === 'absent') {
       checks.push(check(`${hostId} config`, 'ok', 'not configured', hostId));
