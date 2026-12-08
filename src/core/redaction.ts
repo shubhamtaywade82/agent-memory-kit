@@ -11,7 +11,8 @@ const SECRET_PATTERNS: RegExp[] = [
   // JWTs (header and payload are base64url JSON objects, so they start with "eyJ").
   /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g,
   // URL userinfo (user, password or embedded token). The lookahead keeps "@host" intact.
-  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s\/@]+(?=@)/gi,
+  // The scheme is length-bounded: an unbounded class backtracks quadratically on dotted input.
+  /(\b[a-z][a-z0-9+.-]{0,31}:\/\/)[^\s\/@]+(?=@)/gi,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
 ];
 

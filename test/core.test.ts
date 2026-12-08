@@ -51,6 +51,14 @@ test('redaction replaces token-shaped values without leaking match offsets', () 
   assert.equal(redactSensitiveText(`commit message mentions ${token} today`), 'commit message mentions [REDACTED] today');
 });
 
+test('redaction stays linear on long punctuation-heavy input', () => {
+  // Tool output is redacted on every hook call; a quadratic scan here blocks the event loop.
+  const hostileInput = 'a.'.repeat(100_000);
+  const started = performance.now();
+  redactSensitiveText(hostileInput);
+  assert.ok(performance.now() - started < 1_000, 'redaction exceeded its 1s budget on 200 KB of input');
+});
+
 test('memory persists observations and retrieves them through FTS5', async () => {
   const store = new MemoryStore(':memory:');
   const memory = new MemoryService(store, new RuleBasedCompressor());
