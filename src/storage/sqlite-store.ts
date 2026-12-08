@@ -5,6 +5,9 @@ import type { MemoryRepository, NewObservation } from './memory-repository.js';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { ensureOwnerOnlyDirectory, ensureOwnerOnlyFile } from './file-modes.js';
+import {
+  isNumberArray, isObservationType, isSessionSummary, isStringArray, isValidStoredJson, parseStored, StoredRecordError,
+} from './stored-values.js';
 
 interface SessionRow {
   id: string; project_id: string; cwd: string | null; agent: string | null;
@@ -17,7 +20,7 @@ interface ObservationRow {
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -103,13 +106,14 @@ function redactJsonText(raw: string): string | null {
 function migrateToV2(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS observations_project_id_idx ON observations(project_id, id)');
 
+  // Text that is not valid JSON is left as it is. Migration 4 moves it to quarantine, redacted, rather than discarding it here.
   const sessions = db.prepare('SELECT id, prompt, summary_json FROM sessions').all() as Array<
     { id: string; prompt: string; summary_json: string | null }
   >;
   const updateSession = db.prepare('UPDATE sessions SET prompt = ?, summary_json = ? WHERE id = ?');
   for (const row of sessions) {
     const prompt = redactSensitiveText(row.prompt);
-    const summaryJson = row.summary_json === null ? null : redactJsonText(row.summary_json);
+    const summaryJson = row.summary_json === null ? null : (redactJsonText(row.summary_json) ?? row.summary_json);
     if (prompt !== row.prompt || summaryJson !== row.summary_json) updateSession.run(prompt, summaryJson, row.id);
   }
 
@@ -123,8 +127,8 @@ function migrateToV2(db: DatabaseSync): void {
     const toolName = redactSensitiveText(row.tool_name);
     const title = redactSensitiveText(row.title);
     const narrative = redactSensitiveText(row.narrative);
-    const facts = redactJsonText(row.facts) ?? '[]';
-    const files = redactJsonText(row.files) ?? '[]';
+    const facts = redactJsonText(row.facts) ?? row.facts;
+    const files = redactJsonText(row.files) ?? row.files;
     if (toolName !== row.tool_name || title !== row.title || narrative !== row.narrative
       || facts !== row.facts || files !== row.files) {
       updateObservation.run(toolName, title, narrative, facts, files, row.id);
@@ -141,16 +145,71 @@ function migrateToV3(db: DatabaseSync): void {
   db.exec('ALTER TABLE observations ADD COLUMN embedding_dim INTEGER');
 }
 
+/**
+ * Migration 4 quarantines rows the read path cannot trust. Nothing is discarded: each quarantined value is copied,
+ * redacted, into the quarantine table with its reason, then removed from the active table.
+ * - A session whose summary is not a valid summary keeps its prompt and observations. Only the summary is cleared.
+ * - An observation with an unknown type, or with facts or files that are not string arrays, is quarantined whole.
+ * - An observation whose embedding is not a finite number array keeps its text. Only the embedding is cleared.
+ */
+function migrateToV4(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS quarantine (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_table TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    project_id TEXT,
+    reason TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    quarantined_at TEXT NOT NULL
+  )`);
+  const quarantine = db.prepare(`INSERT INTO quarantine(source_table, source_id, project_id, reason, payload, quarantined_at)
+    VALUES (?, ?, ?, ?, ?, ?)`);
+  const now = new Date().toISOString();
+  let moved = 0;
+
+  const sessions = db.prepare('SELECT id, project_id, summary_json FROM sessions WHERE summary_json IS NOT NULL')
+    .all() as Array<{ id: string; project_id: string; summary_json: string }>;
+  const clearSummary = db.prepare('UPDATE sessions SET summary_json = NULL WHERE id = ? AND project_id = ?');
+  for (const row of sessions) {
+    if (isValidStoredJson(row.summary_json, isSessionSummary)) continue;
+    quarantine.run('sessions', row.id, row.project_id, 'summary_json invalid', redactSensitiveText(row.summary_json), now);
+    clearSummary.run(row.id, row.project_id);
+    moved += 1;
+  }
+
+  const observations = db.prepare('SELECT * FROM observations').all() as unknown as ObservationRow[];
+  const deleteObservation = db.prepare('DELETE FROM observations WHERE id = ?');
+  const clearEmbedding = db.prepare('UPDATE observations SET embedding_json = NULL, embedding_model = NULL, embedding_dim = NULL WHERE id = ?');
+  for (const row of observations) {
+    const reason = observationProblem(row);
+    if (reason) {
+      quarantine.run('observations', String(row.id), row.project_id, reason, JSON.stringify(redactDeep(row)), now);
+      deleteObservation.run(row.id);
+      moved += 1;
+    } else if (row.embedding_json !== null && !isValidStoredJson(row.embedding_json, isNumberArray)) {
+      quarantine.run('observations', String(row.id), row.project_id, 'embedding_json invalid', redactSensitiveText(row.embedding_json), now);
+      clearEmbedding.run(row.id);
+      moved += 1;
+    }
+  }
+  if (moved > 0) {
+    process.stderr.write(`agent-memory: moved ${moved} malformed record(s) to the quarantine table while migrating to schema ${SCHEMA_VERSION}.\n`);
+  }
+}
+
+/** Why an observation row cannot be read safely, or null when it can. */
+function observationProblem(row: ObservationRow): string | null {
+  if (!isObservationType(row.type)) return 'type invalid';
+  if (!isValidStoredJson(row.facts, isStringArray) || !isValidStoredJson(row.files, isStringArray)) return 'facts or files invalid';
+  return null;
+}
+
 const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 1, up: (db) => db.exec(SCHEMA_V1) },
   { version: 2, up: migrateToV2 },
   { version: 3, up: migrateToV3 },
+  { version: 4, up: migrateToV4 },
 ];
-
-function parseJson<T>(raw: string | null, fallback: T): T {
-  if (!raw) return fallback;
-  try { return JSON.parse(raw) as T; } catch { return fallback; }
-}
 
 function mapSession(row: SessionRow): Session {
   return {
@@ -161,23 +220,26 @@ function mapSession(row: SessionRow): Session {
     startedAt: row.started_at,
     endedAt: row.ended_at,
     prompt: row.prompt,
-    summary: parseJson<SessionSummary | null>(row.summary_json, null),
+    summary: row.summary_json === null ? null : parseStored(row.summary_json, isSessionSummary, 'sessions', row.id, 'summary_json'),
   };
 }
 
 function mapObservation(row: ObservationRow): Observation {
-  const embedding = parseJson<number[] | null>(row.embedding_json, null);
+  if (!isObservationType(row.type)) throw new StoredRecordError('observations', row.id, 'type');
+  const embedding = row.embedding_json === null
+    ? null
+    : parseStored(row.embedding_json, isNumberArray, 'observations', row.id, 'embedding_json');
   return {
     id: row.id,
     sessionId: row.session_id,
     projectId: row.project_id,
     createdAt: row.created_at,
     toolName: row.tool_name,
-    type: row.type as Observation['type'],
+    type: row.type,
     title: row.title,
     narrative: row.narrative,
-    facts: parseJson<string[]>(row.facts, []),
-    files: parseJson<string[]>(row.files, []),
+    facts: parseStored(row.facts, isStringArray, 'observations', row.id, 'facts'),
+    files: parseStored(row.files, isStringArray, 'observations', row.id, 'files'),
     rawTokens: row.raw_tokens,
     tokens: row.tokens,
     ...(embedding ? { embedding } : {}),
@@ -275,6 +337,13 @@ export class MemoryStore implements MemoryRepository {
     return mapObservation(row);
   }
 
+  /** Counts of records moved to the quarantine table, by source table and reason. Empty when nothing was quarantined. */
+  quarantineSummary(): Array<{ sourceTable: string; reason: string; count: number }> {
+    const rows = this.db.prepare(`SELECT source_table, reason, COUNT(*) AS count FROM quarantine
+      GROUP BY source_table, reason ORDER BY source_table, reason`).all() as Array<{ source_table: string; reason: string; count: number }>;
+    return rows.map((row) => ({ sourceTable: row.source_table, reason: row.reason, count: Number(row.count) }));
+  }
+
   keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[] {
     if (!matchQuery.trim()) return [];
     const rows = this.db.prepare(`SELECT o.id, o.title, o.type, o.created_at,
@@ -295,7 +364,10 @@ export class MemoryStore implements MemoryRepository {
     const rows = this.db.prepare(`SELECT id, embedding_json FROM observations
       WHERE project_id = ? AND embedding_json IS NOT NULL AND embedding_model = ? AND embedding_dim = ?`)
       .all(projectId, embeddingModel, dimension) as Array<{ id: number; embedding_json: string }>;
-    return rows.map((row) => ({ id: row.id, embedding: parseJson<number[]>(row.embedding_json, []) }));
+    return rows.map((row) => ({
+      id: row.id,
+      embedding: parseStored(row.embedding_json, isNumberArray, 'observations', row.id, 'embedding_json'),
+    }));
   }
 
   getObservations(ids: number[], projectId: string): Observation[] {
