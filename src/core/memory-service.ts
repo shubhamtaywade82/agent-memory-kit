@@ -110,8 +110,8 @@ export class MemoryService {
   async completeSession(sessionId: string): Promise<SessionSummary> {
     const session = this.store.getSession(sessionId);
     if (!session) throw new Error(`Unknown session: ${sessionId}`);
-    const observations = this.store.recentObservations(session.projectId, 200)
-      .filter((observation) => observation.sessionId === sessionId).reverse();
+    // Scoped to the session itself. A project-wide window would drop this session's rows once newer sessions fill it.
+    const observations = this.store.sessionObservations(session.projectId, sessionId, 200);
     // Sanitization sits inside the try so malformed provider output falls back to the deterministic summary.
     let summary: SessionSummary;
     try { summary = this.sanitizeSummary(await this.compressor.summarize({ prompt: session.prompt, observations })); }

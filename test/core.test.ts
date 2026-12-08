@@ -232,3 +232,27 @@ test('malformed summarizer output falls back to the deterministic summary', asyn
   assert.deepEqual(store.getSession('s8')?.summary, summary);
   store.close();
 });
+
+class ObservationRecordingCompressor extends RuleBasedCompressor {
+  readonly summarizedSessionIds: string[][] = [];
+
+  override summarize(input: Parameters<RuleBasedCompressor['summarize']>[0]) {
+    this.summarizedSessionIds.push(input.observations.map((observation) => observation.sessionId));
+    return super.summarize(input);
+  }
+}
+
+test('session summary is built from its own observations even after 200 newer project observations', async () => {
+  const store = new MemoryStore(':memory:');
+  const compressor = new ObservationRecordingCompressor();
+  const memory = new MemoryService(store, compressor);
+  memory.startSession({ sessionId: 'early', projectId: 'window-demo', prompt: 'Fix billing rounding' });
+  await memory.recordToolEvent({ sessionId: 'early', projectId: 'window-demo', toolName: 'Edit', input: 'Rounded invoice totals', output: 'Changed billing rounding to half-even' });
+  memory.startSession({ sessionId: 'busy', projectId: 'window-demo', prompt: 'Unrelated batch work' });
+  for (let i = 0; i < 201; i++) {
+    await memory.recordToolEvent({ sessionId: 'busy', projectId: 'window-demo', toolName: 'Edit', input: `batch ${i}`, output: `processed batch ${i}` });
+  }
+  await memory.completeSession('early');
+  assert.deepEqual(compressor.summarizedSessionIds, [['early']]);
+  store.close();
+});
