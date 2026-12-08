@@ -128,7 +128,7 @@ test('stored observations contain redacted credentials, not original secrets', a
 
 test('semantic candidates can be retrieved without a keyword match', async () => {
   const store = new MemoryStore(':memory:');
-  const embeddings = { embed: async (_text: string) => [1, 0, 0] };
+  const embeddings = { model: 'stub-model', embed: async (_text: string) => [1, 0, 0] };
   const memory = new MemoryService(store, new RuleBasedCompressor(), embeddings);
   memory.startSession({ sessionId: 's5', projectId: 'vector-demo', prompt: 'Explore authentication' });
   const saved = await memory.recordToolEvent({
@@ -291,6 +291,21 @@ test('rule-based summary takes next steps only from explicit markers in evidence
   assert.deepEqual(summary.nextSteps, ['rotate the billing key after deploy']);
 });
 
+test('vectors written by one embedding model are not used by another', async () => {
+  const store = new MemoryStore(':memory:');
+  const writer = new MemoryService(store, new RuleBasedCompressor(), { model: 'model-a', embed: async () => [1, 0, 0] });
+  writer.startSession({ sessionId: 's9', projectId: 'model-demo', prompt: 'Explore authentication' });
+  const saved = await writer.recordToolEvent({
+    sessionId: 's9', projectId: 'model-demo', toolName: 'Read',
+    input: 'Read source', output: 'Inspected OAuth refresh token rotation implementation',
+  });
+  assert.ok(saved);
+  const reader = new MemoryService(store, new RuleBasedCompressor(), { model: 'model-b', embed: async () => [1, 0, 0] });
+  const hits = await reader.search({ projectId: 'model-demo', query: 'credential lifecycle semantics', limit: 5 });
+  assert.equal(hits.some((hit) => hit.sources.includes('vector')), false, 'a vector from another model was compared');
+  store.close();
+});
+
 function withDatabase(run: (database: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), 'agent-memory-schema-'));
   try {
@@ -312,7 +327,7 @@ function schemaVersion(database: string): number {
 test('a new database records its schema version', () => {
   withDatabase((database) => {
     new MemoryStore(database).close();
-    assert.equal(schemaVersion(database), 2);
+    assert.equal(schemaVersion(database), 3);
   });
 });
 
@@ -320,6 +335,8 @@ test('opening a pre-fix database redacts stored prompts, summaries and observati
   withDatabase((database) => {
     new MemoryStore(database).close();
     const raw = new DatabaseSync(database);
+    // A real pre-fix database has neither the v3 columns nor the v3 version, so the simulation removes both.
+    raw.exec('ALTER TABLE observations DROP COLUMN embedding_model; ALTER TABLE observations DROP COLUMN embedding_dim;');
     raw.exec('PRAGMA user_version = 1');
     raw.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt, summary_json)
       VALUES ('old', 'legacy', NULL, NULL, '2026-01-01T00:00:00Z', 'Rotate AKIAIOSFODNN7EXAMPLE today', ?)`)
@@ -339,7 +356,7 @@ test('opening a pre-fix database redacts stored prompts, summaries and observati
     assert.doesNotMatch(serialized, /AKIAIOSFODNN7EXAMPLE/);
     assert.match(serialized, /REDACTED/);
     assert.equal(hits.length, 1, 'FTS must stay in sync after in-place redaction');
-    assert.equal(schemaVersion(database), 2);
+    assert.equal(schemaVersion(database), 3);
   });
 });
 

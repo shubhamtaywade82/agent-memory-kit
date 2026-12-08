@@ -16,7 +16,7 @@ interface ObservationRow {
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -131,9 +131,19 @@ function migrateToV2(db: DatabaseSync): void {
   }
 }
 
+/**
+ * Migration 3 records the model and dimension of each stored vector. Vectors written before this migration have no
+ * model tag, so they are never compared with a query. They take part in semantic search only after re-embedding.
+ */
+function migrateToV3(db: DatabaseSync): void {
+  db.exec('ALTER TABLE observations ADD COLUMN embedding_model TEXT');
+  db.exec('ALTER TABLE observations ADD COLUMN embedding_dim INTEGER');
+}
+
 const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 1, up: (db) => db.exec(SCHEMA_V1) },
   { version: 2, up: migrateToV2 },
+  { version: 3, up: migrateToV3 },
 ];
 
 function parseJson<T>(raw: string | null, fallback: T): T {
@@ -244,20 +254,19 @@ export class MemoryStore implements MemoryRepository {
   addObservation(input: NewObservation): Observation {
     const result = this.db.prepare(`INSERT INTO observations(
       session_id, project_id, created_at, tool_name, type, title, narrative,
-      facts, files, raw_tokens, tokens, embedding_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      facts, files, raw_tokens, tokens, embedding_json, embedding_model, embedding_dim
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         input.sessionId, input.projectId, input.createdAt, input.toolName, input.draft.type,
         input.draft.title, input.draft.narrative, JSON.stringify(input.draft.facts),
         JSON.stringify(input.draft.files), input.rawTokens, input.tokens,
         input.embedding ? JSON.stringify(input.embedding) : null,
+        // A vector without a model tag is stored but never matched, so it cannot be compared by mistake.
+        input.embedding && input.embeddingModel ? input.embeddingModel : null,
+        input.embedding ? input.embedding.length : null,
       );
     const row = this.db.prepare('SELECT * FROM observations WHERE id = ?').get(Number(result.lastInsertRowid)) as unknown as ObservationRow;
     return mapObservation(row);
-  }
-
-  updateEmbedding(id: number, embedding: number[]): void {
-    this.db.prepare('UPDATE observations SET embedding_json = ? WHERE id = ?').run(JSON.stringify(embedding), id);
   }
 
   keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[] {
@@ -276,9 +285,10 @@ export class MemoryStore implements MemoryRepository {
     }));
   }
 
-  vectorRows(projectId: string): Array<{ id: number; embedding: number[] }> {
-    const rows = this.db.prepare('SELECT id, embedding_json FROM observations WHERE project_id = ? AND embedding_json IS NOT NULL')
-      .all(projectId) as Array<{ id: number; embedding_json: string }>;
+  vectorRows(projectId: string, embeddingModel: string, dimension: number): Array<{ id: number; embedding: number[] }> {
+    const rows = this.db.prepare(`SELECT id, embedding_json FROM observations
+      WHERE project_id = ? AND embedding_json IS NOT NULL AND embedding_model = ? AND embedding_dim = ?`)
+      .all(projectId, embeddingModel, dimension) as Array<{ id: number; embedding_json: string }>;
     return rows.map((row) => ({ id: row.id, embedding: parseJson<number[]>(row.embedding_json, []) }));
   }
 

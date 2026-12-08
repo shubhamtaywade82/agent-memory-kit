@@ -9,6 +9,7 @@ export interface NewObservation {
   tokens: number;
   createdAt: string;
   embedding?: number[];
+  embeddingModel?: string;
 }
 
 /** Persistence contract. Alternative adapters (PostgreSQL, remote service) can implement this interface. */
@@ -19,7 +20,8 @@ export interface MemoryRepository {
   saveSummary(sessionId: string, summary: SessionSummary, endedAt?: string): void;
   addObservation(input: NewObservation): Observation;
   keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[];
-  vectorRows(projectId: string): Array<{ id: number; embedding: number[] }>;
+  /** Vectors produced by exactly this model and dimension. Other vectors are excluded, not compared. */
+  vectorRows(projectId: string, embeddingModel: string, dimension: number): Array<{ id: number; embedding: number[] }>;
   getObservations(ids: number[], projectId: string): Observation[];
   recentObservations(projectId: string, limit?: number): Observation[];
   /** The newest `limit` observations of one session, oldest first. Scoped by session, not by project window. */

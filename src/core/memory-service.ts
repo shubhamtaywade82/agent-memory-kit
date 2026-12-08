@@ -113,7 +113,7 @@ export class MemoryService {
       rawTokens: sizes.rawTokens,
       tokens: sizes.tokens,
       createdAt: occurredAt,
-      ...(embedding ? { embedding } : {}),
+      ...(embedding && this.embeddings ? { embedding, embeddingModel: this.embeddings.model } : {}),
     });
   }
 
@@ -155,7 +155,7 @@ export class MemoryService {
     if (this.embeddings) {
       try {
         const queryVector = await this.embeddings.embed(input.query);
-        for (const row of this.store.vectorRows(input.projectId)) {
+        for (const row of this.store.vectorRows(input.projectId, this.embeddings.model, queryVector.length)) {
           const distance = cosineDistance(queryVector, row.embedding);
           if (distance <= (input.maxDistance ?? 0.85)) vector.push({ id: row.id, distance });
         }
