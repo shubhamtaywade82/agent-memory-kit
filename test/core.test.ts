@@ -8,7 +8,8 @@ import { estimateTokens } from '../src/core/token-estimator.js';
 import { redactSensitiveText, removePrivateBlocks } from '../src/core/redaction.js';
 import { MemoryStore } from '../src/storage/sqlite-store.js';
 import { MemoryService } from '../src/core/memory-service.js';
-import { RuleBasedCompressor } from '../src/providers/compressor.js';
+import { OpenAICompatibleCompressor, RuleBasedCompressor } from '../src/providers/compressor.js';
+import { createServer } from 'node:http';
 
 test('token estimator returns a conservative positive estimate', () => {
   assert.equal(estimateTokens(''), 0);
@@ -304,6 +305,67 @@ test('vectors written by one embedding model are not used by another', async () 
   const hits = await reader.search({ projectId: 'model-demo', query: 'credential lifecycle semantics', limit: 5 });
   assert.equal(hits.some((hit) => hit.sources.includes('vector')), false, 'a vector from another model was compared');
   store.close();
+});
+
+/** Starts a local chat-completions stand-in. No live endpoint is needed to check the wire contract. */
+async function withChatServer(
+  respond: (body: { model?: string; response_format?: unknown }) => { status: number; payload: unknown },
+  run: (baseUrl: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk: Buffer) => { raw += chunk.toString('utf8'); });
+    request.on('end', () => {
+      const reply = respond(JSON.parse(raw) as { model?: string; response_format?: unknown });
+      response.writeHead(reply.status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(reply.payload));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('test server has no port');
+    await run(`http://127.0.0.1:${address.port}/v1`);
+  } finally {
+    server.close();
+  }
+}
+
+test('OpenAI-compatible compressor sends a chat-completions request and parses the observation', async () => {
+  let path = '';
+  let sent: { model?: string; response_format?: unknown } = {};
+  await withChatServer(
+    (body) => {
+      sent = body;
+      return {
+        status: 200,
+        payload: { choices: [{ message: { content: JSON.stringify({ type: 'change', title: 'Changed tax rate', narrative: 'Changed the tax rate to 5 percent', facts: ['Rate is 5 percent'], files: ['src/tax.ts'] }) } }] },
+      };
+    },
+    async (baseUrl) => {
+      const compressor = new OpenAICompatibleCompressor({ baseUrl, model: 'test-model', timeoutMs: 5_000 });
+      path = new URL(`${baseUrl}/chat/completions`).pathname;
+      const draft = await compressor.compress({ sessionId: 's-llm', projectId: 'p-llm', toolName: 'Edit', input: 'edit tax', output: 'changed rate' });
+      assert.equal(draft.title, 'Changed tax rate');
+      assert.deepEqual(draft.files, ['src/tax.ts']);
+    },
+  );
+  assert.equal(path, '/v1/chat/completions');
+  assert.equal(sent.model, 'test-model');
+  assert.deepEqual(sent.response_format, { type: 'json_object' });
+});
+
+test('OpenAI-compatible compressor rejects a non-200 response so the caller can fall back', async () => {
+  await withChatServer(
+    () => ({ status: 500, payload: { error: 'upstream unavailable' } }),
+    async (baseUrl) => {
+      const compressor = new OpenAICompatibleCompressor({ baseUrl, model: 'test-model', timeoutMs: 5_000 });
+      await assert.rejects(
+        compressor.compress({ sessionId: 's-llm', projectId: 'p-llm', toolName: 'Edit', input: 'edit', output: 'changed' }),
+        /failed \(500\)/,
+      );
+    },
+  );
 });
 
 function withDatabase(run: (database: string) => void): void {
