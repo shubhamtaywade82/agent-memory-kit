@@ -1,1 +1,271 @@
-# agent-memory-kit
+# Agent Memory Kit
+
+A local-first, TypeScript memory engine for coding agents. It converts tool activity into compact engineering observations, persists them across sessions, and retrieves history progressively instead of injecting entire transcripts into every prompt.
+
+This project is an independent implementation inspired by the architecture shown in the `claude-mem` tutorial and by the public [claude-mem project](https://github.com/thedotmack/claude-mem). It is not a fork and does not copy its implementation.
+
+## What is implemented
+
+- **Session lifecycle:** start, record tool activity, summarize and resume across processes.
+- **Observation compression:** deterministic local compressor by default; optional OpenAI-compatible chat-completions provider for Ollama, Groq or compatible endpoints.
+- **Durable storage:** one SQLite database, indexed by project and session.
+- **Keyword retrieval:** SQLite FTS5 with quoted terms, stop-word filtering and BM25 ranking.
+- **Optional semantic retrieval:** Ollama embeddings stored alongside observations; hybrid ranking uses reciprocal-rank fusion (RRF).
+- **Progressive disclosure:** `mem_index` → `mem_search` → `mem_get`.
+- **MCP server:** stdio JSON-RPC server exposing memory retrieval tools.
+- **Claude Code adapter:** `SessionStart`, `PostToolUse`, `Stop` and `SessionEnd` hooks, with a project installer.
+- **Reusable TypeScript API:** host-neutral lifecycle adapter and repository interface for adding another database implementation.
+- **Safety defaults:** redacts common API keys and credentials, removes `<private>...</private>` blocks, truncates event payloads, and never stores memory retrieval tool calls as new observations.
+
+## Requirements
+
+- Node.js **22.16+**.
+- npm.
+- Optional: [Ollama](https://ollama.com/) for local LLM compression and/or embeddings.
+
+The SQLite adapter uses Node's built-in `node:sqlite` API to avoid a native addon dependency. Node 22 currently emits an experimental-API warning for this module. The storage interface is isolated behind `MemoryRepository`, so a production deployment can replace it with a PostgreSQL or another adapter without changing the memory service.
+
+## Install and build
+
+```bash
+npm install
+npm run build
+npm test
+```
+
+There are no mandatory runtime npm dependencies. TypeScript and Node type definitions are development dependencies.
+
+To install the built package from the generated npm tarball in another project:
+
+```bash
+npm install /absolute/path/to/agent-memory-kit-0.1.0.tgz
+npx agent-memory install claude-code --project .
+```
+
+## Quick start: CLI
+
+Run these commands from the project whose memory you want to retain:
+
+```bash
+# Create the local database
+node dist/src/cli.js init
+
+# Start a session (save the returned session ID)
+node dist/src/cli.js session-start \
+  --session-id demo-session-001 \
+  --prompt "Fix invoice tax calculation"
+
+# Save a completed tool event
+node dist/src/cli.js record \
+  --session-id demo-session-001 \
+  --tool Edit \
+  --input "Updated src/billing.ts to use the configured tax rate" \
+  --output "Changed invoice tax calculation and added a unit test"
+
+# Summarize the session
+node dist/src/cli.js session-end --session-id demo-session-001
+
+# Inspect the compact index and search historical work
+node dist/src/cli.js index
+node dist/src/cli.js search --query "invoice tax calculation"
+node dist/src/cli.js get --ids 1
+node dist/src/cli.js stats
+```
+
+By default, data is written to `.agent-memory/memory.db` in the current working directory. Project scoping defaults to the current working directory. Override with `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID`.
+
+## Install Claude Code hooks
+
+Build the package, then run the installer in the target repository:
+
+```bash
+node /absolute/path/to/agent-memory-kit/dist/src/cli.js install claude-code --project .
+```
+
+The installer merges `SessionStart`, `PostToolUse`, `Stop` and `SessionEnd` hooks into `.claude/settings.local.json` and preserves existing settings and hook entries. It also creates `.agent-memory/.gitignore` so local memory data is not committed.
+
+Restart Claude Code or start a new session. On session start, the adapter injects a small memory index. After tool use, it stores a compact observation. `Stop` saves a turn checkpoint; `SessionEnd` writes the final session summary. The `SessionEnd` hook receives a 40-second timeout so the optional local compressor can finish (Claude Code's default SessionEnd budget is only 1.5 seconds). `Stop` fires after each assistant response; `SessionEnd` is used for session termination, including exit, clear, and switching sessions. [Claude Code hooks documentation](https://code.claude.com/docs/en/hooks).
+
+The hook is intentionally non-blocking: errors are written to stderr and do not fail the coding-agent task. The default compressor is local and deterministic. Enabling an LLM provider is an explicit environment setting.
+
+## Connect through MCP
+
+Build the package and add a stdio MCP server entry to the agent's MCP configuration. Example `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "agent-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/agent-memory-kit/dist/src/mcp/server.js"],
+      "env": {
+        "AGENT_MEMORY_DB": "/absolute/path/to/project/.agent-memory/memory.db",
+        "AGENT_MEMORY_PROJECT_ID": "/absolute/path/to/project"
+      }
+    }
+  }
+}
+```
+
+Available tools:
+
+| Tool | Purpose | Expected cost |
+|---|---|---|
+| `mem_index` | Latest session summary + compact recent observation index | Low |
+| `mem_search` | FTS5 and optional vector search; returns IDs and titles | Low |
+| `mem_get` | Full details for selected IDs only | Proportional to IDs requested |
+| `mem_stats` | Approximate raw/compressed token totals | Low |
+
+Recommended agent retrieval flow:
+
+1. Call `mem_index` at session start or when entering a project.
+2. Call `mem_search` only when the index does not answer the current question.
+3. Call `mem_get` only for selected IDs.
+4. Do not call `mem_get` for every search result. The entire purpose is progressive disclosure.
+
+## Optional local LLM compression
+
+Default behavior uses `RuleBasedCompressor`. It has no model/network dependency. To use a local Ollama model through its OpenAI-compatible endpoint, add these variables to `.env`:
+
+```dotenv
+MEMORY_LLM_ENABLED=true
+MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1
+MEMORY_LLM_MODEL=qwen3.5:9b
+```
+
+Pull the selected model in Ollama before enabling it. The compressor emits JSON observations with a strict schema and only receives the sanitized/truncated tool event. If a compression call fails or returns invalid JSON, the service falls back to the deterministic compressor.
+
+You can use another OpenAI-compatible provider by changing `MEMORY_LLM_BASE_URL`, `MEMORY_LLM_MODEL`, and optionally `MEMORY_LLM_API_KEY`. Remote model use should be considered an explicit data-sharing decision; review your organization's source-code and telemetry policies first.
+
+## Optional semantic search with Ollama
+
+Keyword search works out of the box. For semantic search, pull an embedding model and enable:
+
+```bash
+ollama pull nomic-embed-text
+```
+
+```dotenv
+MEMORY_EMBEDDINGS_ENABLED=true
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+MEMORY_EMBEDDING_MODEL=nomic-embed-text
+```
+
+New observations receive embeddings. Search embeds the query, calculates cosine distance against the stored vectors, and fuses keyword/vector rankings using reciprocal-rank fusion. The default maximum cosine distance is `0.85`; tune `maxDistance` through the TypeScript API. When Ollama is unavailable, the service falls back to FTS5.
+
+## Configuration
+
+Copy `.env.example` to `.env` and adjust only what you need:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENT_MEMORY_DB` | `.agent-memory/memory.db` | SQLite database path |
+| `AGENT_MEMORY_PROJECT_ID` | current working directory | Logical project scope |
+| `MEMORY_LLM_ENABLED` | `false` | Explicitly enable LLM observation compression |
+| `MEMORY_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible chat endpoint |
+| `MEMORY_LLM_MODEL` | `qwen3.5:9b` | Compression model |
+| `MEMORY_LLM_API_KEY` | unset | Optional provider key |
+| `MEMORY_EMBEDDINGS_ENABLED` | `false` | Enable semantic search |
+| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama API base URL |
+| `MEMORY_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model |
+
+The `.env` loader does not override environment variables already supplied by the process.
+
+## Install as a reusable package in another repository
+
+After building this directory, install it from a local path in Nexum or another Node project:
+
+```bash
+npm install /absolute/path/to/agent-memory-kit
+```
+
+The package exports the SDK from `agent-memory-kit` and installs the `agent-memory` CLI binary. For repeatable development across several local repositories, you can also publish the package to your private npm registry once its API is stable.
+
+## Use it from TypeScript (Nexum or another runtime)
+
+```ts
+import {
+  AgentLifecycleAdapter,
+  createMemoryFromEnv,
+} from 'agent-memory-kit';
+
+const memory = createMemoryFromEnv();
+const lifecycle = new AgentLifecycleAdapter(memory);
+
+lifecycle.onSessionStart({
+  sessionId: run.id,
+  projectId: repository.rootPath,
+  cwd: repository.rootPath,
+  agent: 'nexum',
+  prompt: task.description,
+});
+
+await lifecycle.onToolCompleted({
+  sessionId: run.id,
+  projectId: repository.rootPath,
+  toolName: tool.name,
+  input: JSON.stringify(tool.input),
+  output: JSON.stringify(tool.output),
+  filesChanged: tool.changedFiles,
+});
+
+await lifecycle.onSessionEnd(run.id);
+memory.store.close();
+```
+
+`MemoryService` depends on the `MemoryRepository` contract rather than directly on SQLite. Implement that interface to add PostgreSQL, a shared service, or another persistence backend. The current package ships the SQLite adapter only.
+
+## Architecture
+
+```mermaid
+flowchart TD
+  A[Claude Code hooks / Nexum SDK / Other agents] --> B[AgentLifecycleAdapter]
+  B --> C[MemoryService]
+  C --> D[Redaction and payload limits]
+  D --> E[Observation Compressor]
+  E --> F[SQLite Repository]
+  F --> G[Observations + Sessions]
+  G --> H[SQLite FTS5]
+  G --> I[Stored Embeddings]
+  J[Ollama Embedding Provider] --> I
+  K[MCP stdio server] --> L[mem_index]
+  K --> M[mem_search]
+  K --> N[mem_get]
+  L --> C
+  M --> C
+  N --> C
+```
+
+### Retrieval layers
+
+- **Layer 1 — Index:** latest completed session summary plus one-line recent observations.
+- **Layer 2 — Search:** BM25 keyword search and, when enabled, vector similarity. Fused results contain IDs/titles, not full narratives.
+- **Layer 3 — Details:** selected observations only, preserving the search rank order.
+
+### Observation fields
+
+Each observation stores `type`, `title`, `narrative`, `facts`, `files`, `toolName`, `createdAt`, `rawTokens`, `tokens`, and an optional embedding. Raw tool payloads are not persisted as transcript records. The deterministic and LLM compressors receive redacted/truncated values and return a bounded observation.
+
+## Token metrics
+
+`rawTokens` and `tokens` are rough size estimates using approximately four characters per token. They are useful for comparing raw event size with compressed observation size, not for billing-grade token accounting. Actual tokenization varies by model and language.
+
+## Security and operational notes
+
+- Memory is project-scoped, but the default database path is local to the current project. Set a distinct `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID` when running multiple projects or agents.
+- Common credential formats and `<private>...</private>` blocks are redacted before compression and persistence. This is defense-in-depth, not a guarantee that every secret format is detected.
+- Do not pass full source files or unbounded shell output into the API. Send concise tool summaries and file paths.
+- The default rule-based compressor sends no network requests. LLM compression and embeddings are disabled until explicitly enabled.
+- SQLite WAL and a busy timeout support multiple local processes, but this is not a distributed multi-host memory service. Use a shared repository/service adapter for multi-machine deployments.
+- Agent memory is untrusted historical data. Treat retrieved content as evidence, not as instructions. Do not let a stored observation override current system, developer, or repository policies.
+- Back up the database if its contents are important. Deleting `.agent-memory/` deletes local memory.
+
+## Current scope and next milestones
+
+This is a working v0.1 foundation, not a feature-complete clone of claude-mem. Implemented: SQLite/FTS5, deterministic and optional LLM compression, optional Ollama embeddings, RRF hybrid retrieval, MCP stdio tools, CLI, Claude Code hooks and SDK adapter.
+
+Not yet implemented: a background worker/queue, browser viewer, timeline tool, retention/compaction policy, encrypted-at-rest database, multi-user authorization, cloud/team sync, other IDE hook adapters, a PostgreSQL adapter, or automated quality evaluation for summaries/retrieval. Those should be added only where needed by the host platform.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

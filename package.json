@@ -1,0 +1,27 @@
+{
+  "name": "agent-memory-kit",
+  "version": "0.1.0",
+  "description": "Local-first persistent memory for AI agents with compact observations and progressive retrieval.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.16.0" },
+  "exports": {
+    ".": { "types": "./dist/src/index.d.ts", "import": "./dist/src/index.js" },
+    "./types": "./dist/src/core/types.js"
+  },
+  "bin": { "agent-memory": "./dist/src/cli.js" },
+  "files": ["dist/src/**", "README.md", "LICENSE", "docs/**", "examples/**", ".env.example"],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\"",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "dev": "npm run build && node dist/src/cli.js",
+    "start:mcp": "node dist/src/mcp/server.js",
+    "start:hook": "node dist/src/adapters/claude-code-hook.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3"
+  }
+}

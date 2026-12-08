@@ -1,0 +1,220 @@
+import { DatabaseSync } from 'node:sqlite';
+import type { KeywordCandidate, Observation, Session, SessionInput, SessionSummary } from '../core/types.js';
+import type { MemoryRepository, NewObservation } from './memory-repository.js';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+
+interface SessionRow {
+  id: string; project_id: string; cwd: string | null; agent: string | null;
+  started_at: string; ended_at: string | null; prompt: string; summary_json: string | null;
+}
+interface ObservationRow {
+  id: number; session_id: string; project_id: string; created_at: string; tool_name: string;
+  type: string; title: string; narrative: string; facts: string; files: string;
+  raw_tokens: number; tokens: number; embedding_json: string | null;
+}
+
+
+function parseJson<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
+}
+
+function mapSession(row: SessionRow): Session {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    cwd: row.cwd,
+    agent: row.agent,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    prompt: row.prompt,
+    summary: parseJson<SessionSummary | null>(row.summary_json, null),
+  };
+}
+
+function mapObservation(row: ObservationRow): Observation {
+  const embedding = parseJson<number[] | null>(row.embedding_json, null);
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    projectId: row.project_id,
+    createdAt: row.created_at,
+    toolName: row.tool_name,
+    type: row.type as Observation['type'],
+    title: row.title,
+    narrative: row.narrative,
+    facts: parseJson<string[]>(row.facts, []),
+    files: parseJson<string[]>(row.files, []),
+    rawTokens: row.raw_tokens,
+    tokens: row.tokens,
+    ...(embedding ? { embedding } : {}),
+  };
+}
+
+export class MemoryStore implements MemoryRepository {
+  private readonly db: DatabaseSync;
+
+  constructor(databasePath = '.agent-memory/memory.db') {
+    if (databasePath !== ':memory:') {
+      const directory = dirname(databasePath);
+      mkdirSync(directory, { recursive: true });
+      if (basename(directory) === '.agent-memory') {
+        const ignoreFile = join(directory, '.gitignore');
+        if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, '*\n!.gitignore\n', 'utf8');
+      }
+    }
+    this.db = new DatabaseSync(databasePath);
+    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+    if (databasePath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        cwd TEXT,
+        agent TEXT,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        prompt TEXT NOT NULL,
+        summary_json TEXT,
+        UNIQUE(id, project_id)
+      );
+      CREATE INDEX IF NOT EXISTS sessions_project_started_idx ON sessions(project_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        narrative TEXT NOT NULL,
+        facts TEXT NOT NULL,
+        files TEXT NOT NULL,
+        raw_tokens INTEGER NOT NULL,
+        tokens INTEGER NOT NULL,
+        embedding_json TEXT,
+        FOREIGN KEY(session_id, project_id) REFERENCES sessions(id, project_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS observations_project_created_idx ON observations(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS observations_session_idx ON observations(session_id, id);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS observations_fts USING fts5(
+        title, narrative, facts, files,
+        content='observations', content_rowid='id',
+        tokenize='unicode61 remove_diacritics 2'
+      );
+      CREATE TRIGGER IF NOT EXISTS observations_ai AFTER INSERT ON observations BEGIN
+        INSERT INTO observations_fts(rowid, title, narrative, facts, files)
+        VALUES (new.id, new.title, new.narrative, new.facts, new.files);
+      END;
+      CREATE TRIGGER IF NOT EXISTS observations_ad AFTER DELETE ON observations BEGIN
+        INSERT INTO observations_fts(observations_fts, rowid, title, narrative, facts, files)
+        VALUES ('delete', old.id, old.title, old.narrative, old.facts, old.files);
+      END;
+      CREATE TRIGGER IF NOT EXISTS observations_au AFTER UPDATE ON observations BEGIN
+        INSERT INTO observations_fts(observations_fts, rowid, title, narrative, facts, files)
+        VALUES ('delete', old.id, old.title, old.narrative, old.facts, old.files);
+        INSERT INTO observations_fts(rowid, title, narrative, facts, files)
+        VALUES (new.id, new.title, new.narrative, new.facts, new.files);
+      END;
+    `);
+  }
+
+  close(): void { this.db.close(); }
+
+  startSession(input: SessionInput, now = new Date().toISOString()): Session {
+    this.db.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET ended_at = NULL, summary_json = NULL
+      WHERE sessions.project_id = excluded.project_id`)
+      .run(input.sessionId, input.projectId, input.cwd ?? null, input.agent ?? null, now, input.prompt);
+    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(input.sessionId) as unknown as SessionRow;
+    if (row.project_id !== input.projectId) throw new Error('Session ID is already owned by another project');
+    return mapSession(row);
+  }
+
+  getSession(sessionId: string): Session | null {
+    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) as SessionRow | undefined;
+    return row ? mapSession(row) : null;
+  }
+
+  saveSummary(sessionId: string, summary: SessionSummary, endedAt = new Date().toISOString()): void {
+    const result = this.db.prepare('UPDATE sessions SET summary_json = ?, ended_at = ? WHERE id = ?')
+      .run(JSON.stringify(summary), endedAt, sessionId);
+    if (Number(result.changes) === 0) throw new Error(`Session not found: ${sessionId}`);
+  }
+
+  addObservation(input: NewObservation): Observation {
+    const result = this.db.prepare(`INSERT INTO observations(
+      session_id, project_id, created_at, tool_name, type, title, narrative,
+      facts, files, raw_tokens, tokens, embedding_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        input.sessionId, input.projectId, input.createdAt, input.toolName, input.draft.type,
+        input.draft.title, input.draft.narrative, JSON.stringify(input.draft.facts),
+        JSON.stringify(input.draft.files), input.rawTokens, input.tokens,
+        input.embedding ? JSON.stringify(input.embedding) : null,
+      );
+    const row = this.db.prepare('SELECT * FROM observations WHERE id = ?').get(Number(result.lastInsertRowid)) as unknown as ObservationRow;
+    return mapObservation(row);
+  }
+
+  updateEmbedding(id: number, embedding: number[]): void {
+    this.db.prepare('UPDATE observations SET embedding_json = ? WHERE id = ?').run(JSON.stringify(embedding), id);
+  }
+
+  keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[] {
+    if (!matchQuery.trim()) return [];
+    const rows = this.db.prepare(`SELECT o.id, o.title, o.type, o.created_at,
+        bm25(observations_fts, 8.0, 3.0, 1.5, 1.0) AS rank
+      FROM observations_fts
+      JOIN observations o ON o.id = observations_fts.rowid
+      WHERE observations_fts MATCH ? AND o.project_id = ?
+      ORDER BY rank ASC LIMIT ?`).all(matchQuery, projectId, limit) as Array<{
+        id: number; title: string; type: string; created_at: string; rank: number;
+      }>;
+    return rows.map((row) => ({
+      id: row.id, title: row.title, type: row.type as Observation['type'], createdAt: row.created_at,
+      score: 1 / (1 + Math.abs(row.rank)),
+    }));
+  }
+
+  vectorRows(projectId: string): Array<{ id: number; embedding: number[] }> {
+    const rows = this.db.prepare('SELECT id, embedding_json FROM observations WHERE project_id = ? AND embedding_json IS NOT NULL')
+      .all(projectId) as Array<{ id: number; embedding_json: string }>;
+    return rows.map((row) => ({ id: row.id, embedding: parseJson<number[]>(row.embedding_json, []) }));
+  }
+
+  getObservations(ids: number[], projectId: string): Observation[] {
+    if (ids.length === 0) return [];
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = this.db.prepare(`SELECT * FROM observations WHERE project_id = ? AND id IN (${placeholders})`).all(projectId, ...ids) as unknown as ObservationRow[];
+    const byId = new Map(rows.map((row) => [row.id, mapObservation(row)]));
+    return ids.flatMap((id) => {
+      const observation = byId.get(id);
+      return observation ? [observation] : [];
+    });
+  }
+
+  recentObservations(projectId: string, limit = 50): Observation[] {
+    const rows = this.db.prepare('SELECT * FROM observations WHERE project_id = ? ORDER BY id DESC LIMIT ?')
+      .all(projectId, Math.max(1, Math.floor(limit))) as unknown as ObservationRow[];
+    return rows.map(mapObservation);
+  }
+
+  lastSummary(projectId: string): Session | null {
+    const row = this.db.prepare(`SELECT * FROM sessions
+      WHERE project_id = ? AND summary_json IS NOT NULL
+      ORDER BY ended_at DESC LIMIT 1`).get(projectId) as SessionRow | undefined;
+    return row ? mapSession(row) : null;
+  }
+
+  tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number } {
+    const row = this.db.prepare(`SELECT COALESCE(SUM(raw_tokens), 0) AS raw, COALESCE(SUM(tokens), 0) AS compressed
+      FROM observations WHERE project_id = ?`).get(projectId) as { raw: number; compressed: number };
+    return { rawTokens: row.raw, compressedTokens: row.compressed };
+  }
+}
+

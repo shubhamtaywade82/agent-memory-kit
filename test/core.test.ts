@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { estimateTokens } from '../src/core/token-estimator.js';
+import { redactSensitiveText, removePrivateBlocks } from '../src/core/redaction.js';
+import { MemoryStore } from '../src/storage/sqlite-store.js';
+import { MemoryService } from '../src/core/memory-service.js';
+import { RuleBasedCompressor } from '../src/providers/compressor.js';
+
+test('token estimator returns a conservative positive estimate', () => {
+  assert.equal(estimateTokens(''), 0);
+  assert.ok(estimateTokens('This is a short sentence.') >= 1);
+  assert.ok(estimateTokens('a'.repeat(400)) >= 100);
+});
+
+test('redaction removes common credentials and private blocks', () => {
+  const input = 'Authorization: Bearer abc.def.ghi and api_key=sk-test-123';
+  const redacted = redactSensitiveText(input);
+  assert.doesNotMatch(redacted, /abc\.def\.ghi|sk-test-123/);
+  assert.doesNotMatch(redactSensitiveText('OPENAI_API_KEY=plain-secret-value'), /plain-secret-value/);
+  assert.equal(removePrivateBlocks('before <private>secret</private> after'), 'before  after');
+});
+
+test('memory persists observations and retrieves them through FTS5', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store, new RuleBasedCompressor());
+  memory.startSession({ sessionId: 'session-1', projectId: 'demo', prompt: 'Fix billing tax calculation' });
+  const saved = await memory.recordToolEvent({
+    sessionId: 'session-1', projectId: 'demo', toolName: 'Edit',
+    input: 'Updated src/billing.ts to use the configured tax rate',
+    output: 'Changed invoice tax calculation and added a unit test',
+    filesRead: ['src/billing.ts'], filesChanged: ['src/billing.ts', 'test/billing.test.ts']
+  });
+  assert.ok(saved);
+  assert.ok(saved.id > 0);
+  const hits = await memory.search({ projectId: 'demo', query: 'invoice tax calculation', limit: 5 });
+  assert.ok(hits.some((hit) => hit.id === saved.id));
+  const details = memory.getObservations([saved.id], 'demo');
+  assert.equal(details[0]?.title, saved.title);
+  assert.equal(memory.getObservations([saved.id], 'another-project').length, 0);
+  store.close();
+});
+
+test('memory does not create observations from its own retrieval tools', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store, new RuleBasedCompressor());
+  memory.startSession({ sessionId: 's2', projectId: 'demo', prompt: 'Investigate memory' });
+  const saved = await memory.recordToolEvent({ sessionId: 's2', projectId: 'demo', toolName: 'mem_search', input: 'query', output: 'results' });
+  assert.equal(saved, null);
+  store.close();
+});
+
+test('session completion stores a summary for the next session index', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store, new RuleBasedCompressor());
+  memory.startSession({ sessionId: 's3', projectId: 'summary-demo', prompt: 'Fix auth callback timeout' });
+  await memory.recordToolEvent({ sessionId: 's3', projectId: 'summary-demo', toolName: 'Edit', input: 'Changed auth callback timeout handling', output: 'Updated timeout to 15 seconds' });
+  const summary = await memory.completeSession('s3');
+  assert.match(summary.request, /auth callback/);
+  assert.ok(summary.completed.length > 0);
+  assert.equal(memory.getIndex('summary-demo').summary?.request, 'Fix auth callback timeout');
+  store.close();
+});
+
+test('stored observations contain redacted credentials, not original secrets', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store, new RuleBasedCompressor());
+  memory.startSession({ sessionId: 's4', projectId: 'privacy-demo', prompt: 'Review environment config' });
+  const saved = await memory.recordToolEvent({
+    sessionId: 's4', projectId: 'privacy-demo', toolName: 'Read',
+    input: 'OPENAI_API_KEY=sk-test-12345678901234567890',
+    output: 'Loaded <private>customer token</private> config',
+  });
+  assert.ok(saved);
+  const detail = memory.getObservations([saved.id], 'privacy-demo')[0];
+  const serialized = JSON.stringify(detail);
+  assert.doesNotMatch(serialized, /sk-test-12345678901234567890|customer token/);
+  assert.match(serialized, /REDACTED/);
+  store.close();
+});
+
+test('semantic candidates can be retrieved without a keyword match', async () => {
+  const store = new MemoryStore(':memory:');
+  const embeddings = { embed: async (_text: string) => [1, 0, 0] };
+  const memory = new MemoryService(store, new RuleBasedCompressor(), embeddings);
+  memory.startSession({ sessionId: 's5', projectId: 'vector-demo', prompt: 'Explore authentication' });
+  const saved = await memory.recordToolEvent({
+    sessionId: 's5', projectId: 'vector-demo', toolName: 'Read',
+    input: 'Read source', output: 'Inspected OAuth refresh token rotation implementation',
+  });
+  assert.ok(saved);
+  const hits = await memory.search({ projectId: 'vector-demo', query: 'credential lifecycle semantics', limit: 5 });
+  assert.equal(hits[0]?.id, saved.id);
+  assert.ok(hits[0]?.sources.includes('vector'));
+  store.close();
+});
+
+test('FTS query builder quotes terms and removes common stop words', async () => {
+  const { toFtsQuery } = await import('../src/core/memory-service.js');
+  assert.equal(toFtsQuery('the GST rate: 5%'), '"gst" OR "rate" OR "5"');
+});
+
+test('session identifiers cannot be reassigned across project scopes', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'shared-id', projectId: 'project-a', prompt: 'Work in A' });
+  assert.throws(
+    () => memory.startSession({ sessionId: 'shared-id', projectId: 'project-b', prompt: 'Work in B' }),
+    /already owned by another project/,
+  );
+  store.close();
+});
+
+test('reopening the same session clears its previous completed summary', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'resume-session', projectId: 'resume-project', prompt: 'First task' });
+  await memory.recordToolEvent({ sessionId: 'resume-session', projectId: 'resume-project', toolName: 'Edit', input: 'edit', output: 'change completed' });
+  await memory.completeSession('resume-session');
+  assert.ok(store.getSession('resume-session')?.summary);
+  memory.startSession({ sessionId: 'resume-session', projectId: 'resume-project', prompt: 'Resume task' });
+  assert.equal(store.getSession('resume-session')?.summary, null);
+  store.close();
+});
+
+test('compressor output is sanitized again before persistence', async () => {
+  const store = new MemoryStore(':memory:');
+  const unsafeCompressor = {
+    compress: () => ({ type: 'other' as const, title: 'Result', narrative: 'token=plain-secret-value <private>hidden</private>', facts: ['AWS_SECRET_ACCESS_KEY=plain-secret-value'], files: [] }),
+    summarize: () => ({ request: 'test', investigated: [], learned: [], completed: [], nextSteps: [] }),
+  };
+  const memory = new MemoryService(store, unsafeCompressor);
+  memory.startSession({ sessionId: 's6', projectId: 'sanitize-output', prompt: 'test sanitizing compressor output' });
+  const saved = await memory.recordToolEvent({ sessionId: 's6', projectId: 'sanitize-output', toolName: 'Tool', input: 'input', output: 'output' });
+  assert.ok(saved);
+  const serialized = JSON.stringify(memory.getObservations([saved.id], 'sanitize-output'));
+  assert.doesNotMatch(serialized, /plain-secret-value|hidden/);
+  store.close();
+});

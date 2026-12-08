@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "agent-memory": {
+      "command": "node",
+      "args": ["/absolute/path/to/agent-memory-kit/dist/src/mcp/server.js"],
+      "env": {
+        "AGENT_MEMORY_DB": "/absolute/path/to/project/.agent-memory/memory.db",
+        "AGENT_MEMORY_PROJECT_ID": "/absolute/path/to/project"
+      }
+    }
+  }
+}

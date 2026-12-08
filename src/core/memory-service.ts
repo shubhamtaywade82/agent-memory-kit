@@ -1,0 +1,183 @@
+import type {
+  EmbeddingProvider,
+  Observation,
+  ObservationDraft,
+  ObservationCompressor,
+  SearchHit,
+  SearchInput,
+  SessionInput,
+  SessionSummary,
+  ToolEventInput,
+} from './types.js';
+import { redactSensitiveText } from './redaction.js';
+import { estimateTokens } from './token-estimator.js';
+import { compressionSavings, RuleBasedCompressor } from '../providers/compressor.js';
+import { cosineDistance } from '../providers/embeddings.js';
+import type { MemoryRepository } from '../storage/memory-repository.js';
+
+const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'did', 'do', 'for', 'from', 'has', 'have', 'how', 'i', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'this', 'to', 'was', 'were', 'what', 'when', 'where', 'which', 'who', 'why', 'with']);
+const MEMORY_TOOLS = /^(?:mem_|memory_(?:search|get|index)|agent_memory_(?:search|get|index))/i;
+
+export function toFtsQuery(text: string): string {
+  const words = text.toLocaleLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
+  const terms = [...new Set(words.filter((word) => word.length > 1 || /^\d+$/.test(word)))].filter((word) => !STOP_WORDS.has(word));
+  return terms.map((word) => `"${word.replaceAll('"', '""')}"`).join(' OR ');
+}
+
+function rrf(rank: number, k: number): number { return 1 / (k + rank); }
+
+export interface MemoryIndex {
+  projectId: string;
+  summary: SessionSummary | null;
+  observations: Array<{ id: number; type: string; title: string; createdAt: string; tokens: number }>;
+  estimatedTokens: number;
+}
+
+export class MemoryService {
+  private readonly fallback = new RuleBasedCompressor();
+
+  constructor(
+    readonly store: MemoryRepository,
+    private readonly compressor: ObservationCompressor = new RuleBasedCompressor(),
+    private readonly embeddings?: EmbeddingProvider,
+  ) {}
+
+  startSession(input: SessionInput): void {
+    this.store.startSession(input);
+  }
+
+  async recordToolEvent(event: ToolEventInput): Promise<Observation | null> {
+    if (MEMORY_TOOLS.test(event.toolName.trim())) return null;
+    const session = this.store.getSession(event.sessionId);
+    if (!session) throw new Error(`Unknown session: ${event.sessionId}. Start the session before recording tool events.`);
+    if (session.projectId !== event.projectId) throw new Error('Tool event projectId does not match its session');
+
+    const sanitized: ToolEventInput = {
+      ...event,
+      input: redactSensitiveText(event.input).slice(0, 8_000),
+      output: redactSensitiveText(event.output).slice(0, 8_000),
+      filesRead: (event.filesRead ?? []).map(redactSensitiveText),
+      filesChanged: (event.filesChanged ?? []).map(redactSensitiveText),
+    };
+    const rawText = [sanitized.toolName, sanitized.input, sanitized.output, ...(sanitized.filesRead ?? []), ...(sanitized.filesChanged ?? [])].join('\n');
+    let draft: ObservationDraft;
+    try {
+      draft = await this.compressor.compress(sanitized);
+      if (!draft.title.trim() || !draft.narrative.trim()) throw new Error('Compressor returned an empty observation');
+    } catch {
+      draft = this.fallback.compress(sanitized);
+    }
+
+    // Re-sanitize compressor output as well; provider output is an external boundary.
+    draft = {
+      type: draft.type,
+      title: redactSensitiveText(draft.title).trim().slice(0, 110),
+      narrative: redactSensitiveText(draft.narrative).trim().slice(0, 700),
+      facts: draft.facts.slice(0, 8).map((fact) => redactSensitiveText(fact).slice(0, 500)),
+      files: draft.files.slice(0, 30).map((file) => redactSensitiveText(file).slice(0, 500)),
+    };
+    const sizes = compressionSavings(rawText, draft);
+    let embedding: number[] | undefined;
+    if (this.embeddings) {
+      try { embedding = await this.embeddings.embed([draft.title, draft.narrative, ...draft.facts].join('\n')); }
+      catch { /* Keyword search remains available when the local embedding model is unavailable. */ }
+    }
+    return this.store.addObservation({
+      sessionId: event.sessionId,
+      projectId: event.projectId,
+      toolName: event.toolName,
+      draft,
+      rawTokens: sizes.rawTokens,
+      tokens: sizes.tokens,
+      createdAt: event.occurredAt ?? new Date().toISOString(),
+      ...(embedding ? { embedding } : {}),
+    });
+  }
+
+  async completeSession(sessionId: string): Promise<SessionSummary> {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new Error(`Unknown session: ${sessionId}`);
+    const observations = this.store.recentObservations(session.projectId, 200)
+      .filter((observation) => observation.sessionId === sessionId).reverse();
+    let summary: SessionSummary;
+    try { summary = await this.compressor.summarize({ prompt: session.prompt, observations }); }
+    catch { summary = this.fallback.summarize({ prompt: session.prompt, observations }); }
+    this.store.saveSummary(sessionId, summary);
+    return summary;
+  }
+
+  getIndex(projectId: string, limit = 50): MemoryIndex {
+    const safeLimit = Math.min(Math.max(Number.isFinite(limit) ? Math.floor(limit) : 50, 1), 100);
+    const observations = this.store.recentObservations(projectId, safeLimit).reverse();
+    const session = this.store.lastSummary(projectId);
+    const index = observations.map((item) => ({
+      id: item.id, type: item.type, title: item.title, createdAt: item.createdAt, tokens: item.tokens,
+    }));
+    const summaryTokens = estimateTokens(JSON.stringify(session?.summary ?? {}));
+    const observationTokens = index.reduce((sum, item) => sum + estimateTokens(`#${item.id} ${item.type} ${item.title}`), 0);
+    return { projectId, summary: session?.summary ?? null, observations: index, estimatedTokens: summaryTokens + observationTokens };
+  }
+
+  async search(input: SearchInput): Promise<SearchHit[]> {
+    if (!input.query.trim()) throw new Error('Search query must not be empty');
+    if (input.query.length > 1_000) throw new Error('Search query exceeds 1,000 characters');
+    const requestedLimit = input.limit === undefined || !Number.isFinite(input.limit) ? 5 : Math.floor(input.limit);
+    const limit = Math.min(Math.max(requestedLimit, 1), 50);
+    const k = Math.max(1, input.rrfK ?? 60);
+    const query = toFtsQuery(input.query);
+    const keyword = this.store.keywordSearch(input.projectId, query, limit * 4);
+    const vector: Array<{ id: number; distance: number }> = [];
+
+    if (this.embeddings) {
+      try {
+        const queryVector = await this.embeddings.embed(input.query);
+        for (const row of this.store.vectorRows(input.projectId)) {
+          const distance = cosineDistance(queryVector, row.embedding);
+          if (distance <= (input.maxDistance ?? 0.85)) vector.push({ id: row.id, distance });
+        }
+        vector.sort((a, b) => a.distance - b.distance);
+        vector.splice(limit * 4);
+      } catch { /* Fall back to keyword-only search. */ }
+    }
+
+    const candidates = new Map<number, { score: number; sources: Set<'keyword' | 'vector'> }>();
+    keyword.forEach((item, index) => {
+      const entry = candidates.get(item.id) ?? { score: 0, sources: new Set<'keyword' | 'vector'>() };
+      entry.score += rrf(index + 1, k);
+      entry.sources.add('keyword');
+      candidates.set(item.id, entry);
+    });
+    vector.forEach((item, index) => {
+      const entry = candidates.get(item.id) ?? { score: 0, sources: new Set<'keyword' | 'vector'>() };
+      entry.score += rrf(index + 1, k);
+      entry.sources.add('vector');
+      candidates.set(item.id, entry);
+    });
+
+    const sorted = [...candidates.entries()].sort((a, b) => b[1].score - a[1].score).slice(0, limit);
+    const observations = this.store.getObservations(sorted.map(([id]) => id), input.projectId);
+    const byId = new Map(observations.map((item) => [item.id, item]));
+    return sorted.flatMap(([id, item]) => {
+      const observation = byId.get(id);
+      if (!observation) return [];
+      return [{
+        id, title: observation.title, type: observation.type, createdAt: observation.createdAt,
+        score: item.score, sources: [...item.sources],
+      }];
+    });
+  }
+
+  getObservations(ids: number[], projectId: string): Observation[] {
+    return this.store.getObservations(ids.slice(0, 50), projectId);
+  }
+
+  tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number; savedTokens: number; savingsPercent: number } {
+    const totals = this.store.tokenTotals(projectId);
+    const savedTokens = Math.max(0, totals.rawTokens - totals.compressedTokens);
+    return {
+      ...totals,
+      savedTokens,
+      savingsPercent: totals.rawTokens === 0 ? 0 : Math.round((savedTokens / totals.rawTokens) * 100),
+    };
+  }
+}

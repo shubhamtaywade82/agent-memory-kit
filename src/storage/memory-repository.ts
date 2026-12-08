@@ -1,0 +1,27 @@
+import type { KeywordCandidate, Observation, ObservationDraft, Session, SessionInput, SessionSummary } from '../core/types.js';
+
+export interface NewObservation {
+  sessionId: string;
+  projectId: string;
+  toolName: string;
+  draft: ObservationDraft;
+  rawTokens: number;
+  tokens: number;
+  createdAt: string;
+  embedding?: number[];
+}
+
+/** Persistence contract. Alternative adapters (PostgreSQL, remote service) can implement this interface. */
+export interface MemoryRepository {
+  close(): void;
+  startSession(input: SessionInput, now?: string): Session;
+  getSession(sessionId: string): Session | null;
+  saveSummary(sessionId: string, summary: SessionSummary, endedAt?: string): void;
+  addObservation(input: NewObservation): Observation;
+  keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[];
+  vectorRows(projectId: string): Array<{ id: number; embedding: number[] }>;
+  getObservations(ids: number[], projectId: string): Observation[];
+  recentObservations(projectId: string, limit?: number): Observation[];
+  lastSummary(projectId: string): Session | null;
+  tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number };
+}

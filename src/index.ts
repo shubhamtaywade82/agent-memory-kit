@@ -1,0 +1,10 @@
+export { MemoryService, toFtsQuery } from './core/memory-service.js';
+export { MemoryStore } from './storage/sqlite-store.js';
+export { RuleBasedCompressor, OpenAICompatibleCompressor, compressionSavings } from './providers/compressor.js';
+export { OllamaEmbeddingProvider, cosineDistance } from './providers/embeddings.js';
+export { AgentLifecycleAdapter } from './adapters/agent-lifecycle.js';
+export { createMemoryFromEnv } from './factory.js';
+export { estimateTokens } from './core/token-estimator.js';
+export { redactSensitiveText, removePrivateBlocks, safeStringify } from './core/redaction.js';
+export type * from './core/types.js';
+export type { MemoryRepository } from './storage/memory-repository.js';
