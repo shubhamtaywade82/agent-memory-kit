@@ -24,7 +24,12 @@ test('redaction covers AWS, Google, JWT and URL-embedded credentials', () => {
   const awsAccessKeyId = 'AKIAIOSFODNN7EXAMPLE';
   const awsStsKeyId = 'ASIA1234567890ABCDEF';
   const googleApiKey = `AIza${'B'.repeat(35)}`;
-  const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U';
+  // Built at runtime so the source holds no JWT-shaped literal for secret scanners to flag.
+  const jwt = [
+    Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
+    Buffer.from(JSON.stringify({ sub: 'fixture-user' })).toString('base64url'),
+    's'.repeat(43),
+  ].join('.');
   const input = [
     `aws ${awsAccessKeyId}`,
     `sts ${awsStsKeyId}`,
