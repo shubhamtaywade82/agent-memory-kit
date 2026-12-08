@@ -4,6 +4,7 @@ import { redactSensitiveText } from '../core/redaction.js';
 import type { MemoryRepository, NewObservation } from './memory-repository.js';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { ensureOwnerOnlyDirectory, ensureOwnerOnlyFile } from './file-modes.js';
 
 interface SessionRow {
   id: string; project_id: string; cwd: string | null; agent: string | null;
@@ -189,11 +190,16 @@ export class MemoryStore implements MemoryRepository {
   constructor(databasePath = '.agent-memory/memory.db') {
     if (databasePath !== ':memory:') {
       const directory = dirname(databasePath);
-      mkdirSync(directory, { recursive: true });
-      if (basename(directory) === '.agent-memory') {
+      // Only a directory named .agent-memory is owned by the kit. Its mode is set here; any other directory keeps its mode.
+      const ownedDirectory = basename(directory) === '.agent-memory';
+      if (ownedDirectory) ensureOwnerOnlyDirectory(directory);
+      else mkdirSync(directory, { recursive: true });
+      if (ownedDirectory) {
         const ignoreFile = join(directory, '.gitignore');
         if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, '*\n!.gitignore\n', 'utf8');
       }
+      // Create the file with owner-only mode before SQLite opens it, so there is no window where it is world-readable.
+      ensureOwnerOnlyFile(databasePath);
     }
     this.db = new DatabaseSync(databasePath);
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');

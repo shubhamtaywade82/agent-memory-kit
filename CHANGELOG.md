@@ -24,6 +24,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - `toolName` is redacted and bounded to 200 characters before any compressor sees it. Previously a compressor, including a configured LLM provider, received the raw tool name, which can carry credentials (AMK-002). Redaction runs before truncation, so a credential cannot leak as a prefix.
+- On POSIX, the `.agent-memory/` directory is created `0700`, and the database and its `-wal` and `-shm` files are `0600`, whatever the umask. Existing files are tightened on open. `install` creates the directory the same way. Windows does not enforce mode bits (AMK-001). See `SECURITY.md`.
 
 ## [0.1.0] - Unreleased
 

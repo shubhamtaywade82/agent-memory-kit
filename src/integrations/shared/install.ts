@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOSTS, type HostId, type ServerSpec } from '../registry.js';
+import { ensureOwnerOnlyDirectory } from '../../storage/file-modes.js';
 import {
   objectAt,
   planGitignoreEntries,
@@ -99,6 +100,7 @@ export function installHost(hostId: HostId, projectPath: string): InstallReport 
   const plan = planInstall(hostId, root);
   mkdirSync(root, { recursive: true });
   const writes = plan.configs.map((config) => ({ path: config.path, outcome: writeConfigIfChanged(config.path, config.doc) }));
+  ensureOwnerOnlyDirectory(join(root, '.agent-memory'));
   writeTextIfChanged(join(root, '.agent-memory', '.gitignore'), '*\n!.gitignore\n');
   const gitignore = writeTextIfChanged(plan.gitignore.path, plan.gitignore.content);
   const warnings = trackedWarnings(root, [HOSTS[hostId].relativeConfigPath]);

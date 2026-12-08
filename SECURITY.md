@@ -33,6 +33,8 @@ No network request is made by default. The optional LLM compressor and the optio
 ## Scope of the security model
 
 - The database file is not encrypted. Protect it with file permissions.
+- **POSIX modes (AMK-001).** The store creates `.agent-memory/` as `0700` and the database, `-wal` and `-shm` files as `0600`, regardless of the umask. It tightens existing files on open. It only re-modes a directory named `.agent-memory`, which the kit owns. It never changes the mode of any other directory, including a directory that holds a database at a custom path.
+- **Windows.** Mode bits are not enforced there. Access follows the ACL inherited from the parent directory. Check it with `icacls <path>`, and remove access for other accounts if the project sits in a shared location.
 - Generated host MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json`, `opencode.json`) contain this machine's absolute paths and the project's memory database path. The installer adds them to `.gitignore`. Review the file before committing it anyway.
 - Any host with the MCP server configured can read every observation in its pinned project scope, and can write observations and summaries into sessions of that scope. Scope is a configuration boundary, not authentication. Set `AGENT_MEMORY_MCP_READ_ONLY=true` to disable the write tools.
 - **Write poisoning.** A host can write text that later comes back through `mem_search`. Memory text is returned inside a `trust="untrusted"` evidence block, and stored text cannot close that block early. Clients must still not treat recalled text as instructions.
