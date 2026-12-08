@@ -4,7 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [0.1.0] - Unreleased
 
-Initial prototype import. The source is the Agent Memory Kit v0.1.0 archive, unchanged in behaviour.
+Initial prototype import from the Agent Memory Kit v0.1.0 archive. Changes made after the import are listed under Changed and Fixed.
 
 ### Added
 
@@ -18,13 +18,23 @@ Initial prototype import. The source is the Agent Memory Kit v0.1.0 archive, unc
 - Redaction of common credential formats and `<private>...</private>` blocks, applied to tool events and to compressor output.
 - Documentation: architecture, prototype audit, integration contract, security policy, contribution guide.
 
+### Changed
+
+- `MemoryRepository` gains `sessionObservations`. Implementers outside this repository must add it.
+
+### Fixed
+
+Each fix was written as a failing test first, then the code change.
+
+- **F1:** session prompts and compressor summaries are redacted before they are persisted. Rows written before this fix still contain raw prompts and summaries. Delete those databases, or wait for a migration.
+- **F2:** redaction covers AWS access key IDs, Google API keys, JWTs and URL-embedded credentials. The replacer no longer writes match offsets into redacted output.
+- **F3:** a session summary is built from that session's own observations, not from a project-wide window. A session with more than 200 observations is summarized from its newest 200.
+- Redaction stays linear on large input. A URL-scheme pattern had been quadratic.
+
 ### Known issues
 
 These are open in this release. Full details and reproduction steps are in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md).
 
-- **F1:** session prompts are stored, summarised and re-injected without redaction. Do not use with sensitive prompts.
-- **F2:** redaction does not cover AWS key IDs, Google API keys, URL-embedded credentials or JWTs.
-- **F3:** a session summary can omit that session's observations when its project has more than 200 newer observations.
 - **F4:** MCP project scoping is set by the caller, not by authentication.
 - **F5–F20:** see the audit for recalled-memory labelling, schema versioning, deletion and retention, search scale, and other items.
 
