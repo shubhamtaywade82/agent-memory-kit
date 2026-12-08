@@ -4,20 +4,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOSTS, type HostId, type ServerSpec } from '../registry.js';
 import { ensureOwnerOnlyDirectory } from '../../storage/file-modes.js';
-import {
-  objectAt,
-  planGitignoreEntries,
-  type JsonObject,
-  type PlannedWrite,
-  readConfigObject,
-  writeConfigIfChanged,
-  writeTextIfChanged,
-  type WriteOutcome,
-} from './json-config.js';
-
-const CLAUDE_HOOK_EVENTS = ['SessionStart', 'PostToolUse', 'Stop', 'SessionEnd'] as const;
-/** SessionEnd has a 1.5s default budget. The optional local compressor needs up to 30s, so this hook gets 40s. */
-const SESSION_END_TIMEOUT_SECONDS = 40;
+import { planClaudeCodeHooks } from './claude-hooks.js';
+import { type JsonObject, planGitignoreEntries, type PlannedWrite, readConfigObject, type WriteOutcome } from './json-config.js';
+import { applyFileSteps, type StepOutcome } from './write-plan.js';
 
 export interface InstallReport {
   hostId: HostId;
@@ -44,28 +33,6 @@ export function serverSpec(root: string): ServerSpec {
   };
 }
 
-/** Plans the Claude Code lifecycle hooks in `.claude/settings.local.json`. Existing hooks and settings are kept. */
-export function planClaudeCodeHooks(root: string): PlannedWrite {
-  const path = join(root, '.claude', 'settings.local.json');
-  const settings = readConfigObject(path);
-  const existingHooks = objectAt(settings, 'hooks', path);
-  const hookPath = fileURLToPath(new URL('../../adapters/claude-code-hook.js', import.meta.url));
-  const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(hookPath)}`;
-  const hooks: JsonObject = { ...existingHooks };
-  for (const name of CLAUDE_HOOK_EVENTS) {
-    const existing = existingHooks[name];
-    const current: unknown[] = Array.isArray(existing) ? [...existing] : [];
-    if (!current.some((entry) => JSON.stringify(entry).includes(hookPath))) {
-      const hook = name === 'SessionEnd'
-        ? { type: 'command', command, timeout: SESSION_END_TIMEOUT_SECONDS }
-        : { type: 'command', command };
-      current.push({ hooks: [hook] });
-    }
-    hooks[name] = current;
-  }
-  return { path, doc: { ...settings, hooks } };
-}
-
 /** Plans the MCP registration for one host. Runs the host's preflight first. */
 export function planHostConfig(hostId: HostId, root: string): PlannedWrite {
   const host = HOSTS[hostId];
@@ -84,7 +51,17 @@ export function planInstall(hostId: HostId, root: string): { configs: PlannedWri
   return { configs, gitignore };
 }
 
-function trackedWarnings(root: string, entries: readonly string[]): string[] {
+export function serializeConfig(doc: JsonObject): string {
+  return `${JSON.stringify(doc, null, 2)}\n`;
+}
+
+/** Narrows a step outcome for an install. An install never removes a file, so the other outcomes cannot occur here. */
+function installOutcome(outcome: StepOutcome): WriteOutcome {
+  if (outcome === 'removed' || outcome === 'absent') throw new Error(`Unexpected ${outcome} during install`);
+  return outcome;
+}
+
+export function trackedWarnings(root: string, entries: readonly string[]): string[] {
   const warnings: string[] = [];
   for (const entry of entries) {
     const probe = spawnSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', entry], { encoding: 'utf8' });
@@ -95,14 +72,30 @@ function trackedWarnings(root: string, entries: readonly string[]): string[] {
   return warnings;
 }
 
+/**
+ * Installs one host. Planning refuses first, so a refusal writes nothing. Then every file is applied as one step
+ * sequence: if any step fails, the files already written are rolled back, including the project gitignore.
+ */
 export function installHost(hostId: HostId, projectPath: string): InstallReport {
   const root = resolve(projectPath);
   const plan = planInstall(hostId, root);
   mkdirSync(root, { recursive: true });
-  const writes = plan.configs.map((config) => ({ path: config.path, outcome: writeConfigIfChanged(config.path, config.doc) }));
   ensureOwnerOnlyDirectory(join(root, '.agent-memory'));
-  writeTextIfChanged(join(root, '.agent-memory', '.gitignore'), '*\n!.gitignore\n');
-  const gitignore = writeTextIfChanged(plan.gitignore.path, plan.gitignore.content);
+  const results = applyFileSteps([
+    ...plan.configs.map((config) => ({ path: config.path, content: serializeConfig(config.doc) })),
+    { path: join(root, '.agent-memory', '.gitignore'), content: '*\n!.gitignore\n' },
+    { path: plan.gitignore.path, content: plan.gitignore.content },
+  ]);
+  const configResults = results.slice(0, plan.configs.length);
+  const gitignoreResult = results[results.length - 1];
+  if (!gitignoreResult) throw new Error('Install produced no gitignore result');
   const warnings = trackedWarnings(root, [HOSTS[hostId].relativeConfigPath]);
-  return { hostId, root, writes, gitignorePath: plan.gitignore.path, gitignore, warnings };
+  return {
+    hostId,
+    root,
+    writes: configResults.map((result) => ({ path: result.path, outcome: installOutcome(result.outcome) })),
+    gitignorePath: plan.gitignore.path,
+    gitignore: installOutcome(gitignoreResult.outcome),
+    warnings,
+  };
 }

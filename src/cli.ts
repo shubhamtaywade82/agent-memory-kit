@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { safeStringify } from './core/redaction.js';
 import { HOST_IDS, HOSTS, isHostId } from './integrations/registry.js';
+import {
+  doctor, hostStatus, installDetectedHosts, listHosts, type UninstallReport, uninstallHost,
+} from './integrations/manager.js';
 import { type InstallReport, installHost } from './integrations/shared/install.js';
 
 function parseArgs(args: string[]): { positional: string[]; options: Record<string, string> } {
@@ -20,7 +23,7 @@ function parseArgs(args: string[]): { positional: string[]; options: Record<stri
 }
 
 function help(): void {
-  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n  MEMORY_LLM_ENABLED=true (explicit opt-in to observation compression via OpenAI-compatible endpoint)\n  MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1\n  MEMORY_LLM_MODEL=qwen3.5:9b\n  MEMORY_EMBEDDINGS_ENABLED=true (explicit opt-in to Ollama semantic search)\n  MEMORY_EMBEDDING_MODEL=nomic-embed-text\n`);
+  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n  MEMORY_LLM_ENABLED=true (explicit opt-in to observation compression via OpenAI-compatible endpoint)\n  MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1\n  MEMORY_LLM_MODEL=qwen3.5:9b\n  MEMORY_EMBEDDINGS_ENABLED=true (explicit opt-in to Ollama semantic search)\n  MEMORY_EMBEDDING_MODEL=nomic-embed-text\n`);
 }
 
 function printInstallReport(report: InstallReport): void {
@@ -32,15 +35,71 @@ function printInstallReport(report: InstallReport): void {
   process.stdout.write('The generated MCP config contains absolute paths for this machine. It is listed in .gitignore.\n');
 }
 
+function printUninstallReport(report: UninstallReport): void {
+  const label = HOSTS[report.hostId].label;
+  if (report.writes.length === 0) {
+    process.stdout.write(`${label} is not configured in ${report.root}. Nothing to remove.\n`);
+    return;
+  }
+  for (const write of report.writes) process.stdout.write(`${write.outcome.padEnd(9)} ${write.path}\n`);
+  process.stdout.write(`Removed the ${label} memory integration from ${report.root}.\n`);
+  process.stdout.write('Other settings, MCP servers and hooks were kept. The memory database in .agent-memory was not touched.\n');
+}
+
+/** `install <host>` and `integrations install`. `--all-detected` installs only the hosts whose project signals exist. */
+function runInstall(target: string, options: Record<string, string>): void {
+  const root = options.project ?? process.cwd();
+  if (options['all-detected'] === 'true') {
+    if (target) throw new Error('Pass either a host or --all-detected, not both.');
+    const reports = installDetectedHosts(root);
+    if (reports.length === 0) {
+      const signals = HOST_IDS.map((id) => `${HOSTS[id].label} (${HOSTS[id].detectionSignals.join(', ')})`).join('; ');
+      process.stdout.write(`No supported host was detected in ${root}. Looked for: ${signals}.\n`);
+      return;
+    }
+    for (const report of reports) printInstallReport(report);
+    return;
+  }
+  if (!isHostId(target)) throw new Error(`Unknown install target: ${target || '(none)'}. Supported: ${HOST_IDS.join(', ')}`);
+  printInstallReport(installHost(target, root));
+}
+
+function runIntegrations(subcommand: string, target: string, options: Record<string, string>): void {
+  const root = options.project ?? process.cwd();
+  switch (subcommand) {
+    case 'list':
+      process.stdout.write(`${JSON.stringify(listHosts(), null, 2)}\n`);
+      return;
+    case 'status': {
+      if (target !== '' && !isHostId(target)) throw new Error(`Unknown host: ${target}. Supported: ${HOST_IDS.join(', ')}`);
+      const hosts = isHostId(target) ? [target] : HOST_IDS;
+      process.stdout.write(`${JSON.stringify(hosts.map((id) => hostStatus(id, root)), null, 2)}\n`);
+      return;
+    }
+    case 'doctor': {
+      const checks = doctor(root);
+      for (const item of checks) process.stdout.write(`${item.status.padEnd(5)} ${item.name.padEnd(22)} ${item.detail}\n`);
+      const failures = checks.filter((item) => item.status === 'fail').length;
+      process.stdout.write(failures === 0 ? 'doctor: no failures\n' : `doctor: ${failures} failure(s)\n`);
+      if (failures > 0) process.exitCode = 1;
+      return;
+    }
+    case 'install':
+      return runInstall(target, options);
+    case 'uninstall':
+      if (!isHostId(target)) throw new Error(`Unknown uninstall target: ${target || '(none)'}. Supported: ${HOST_IDS.join(', ')}`);
+      return printUninstallReport(uninstallHost(target, root));
+    default:
+      throw new Error(`Unknown integrations command: ${subcommand || '(none)'}. Supported: list, status, doctor, install, uninstall`);
+  }
+}
+
 async function main(): Promise<void> {
   const { positional, options } = parseArgs(process.argv.slice(2));
   const command = positional[0] ?? 'help';
   if (command === 'help' || command === '--help' || command === '-h') return help();
-  if (command === 'install') {
-    const target = positional[1] ?? '';
-    if (!isHostId(target)) throw new Error(`Unknown install target: ${target || '(none)'}. Supported: ${HOST_IDS.join(', ')}`);
-    return printInstallReport(installHost(target, options.project ?? process.cwd()));
-  }
+  if (command === 'install') return runInstall(positional[1] ?? '', options);
+  if (command === 'integrations') return runIntegrations(positional[1] ?? '', positional[2] ?? '', options);
   if (command === 'mcp') {
     await import('./mcp/server.js');
     return;

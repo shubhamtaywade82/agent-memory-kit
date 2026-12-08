@@ -104,7 +104,20 @@ node /absolute/path/to/agent-memory-kit/dist/src/cli.js install cursor --project
 | Google Antigravity (`agy`) | `install antigravity` | `.agents/mcp_config.json` | Agent-driven, through the MCP write tools |
 | OpenCode | `install opencode` | `opencode.json` | Agent-driven, through the MCP write tools |
 
-Each installer merges into the existing file, keeps other MCP servers and unknown keys, and replaces only the `agent-memory` entry. Re-running it changes nothing. It refuses to write a file it cannot parse, and it writes nothing at all when any of its planned files is refused. The generated files contain absolute paths for this machine, so they are added to `.gitignore` in a marked block. If one of them is already tracked by git, the installer prints the `git rm --cached` command to run.
+Each installer merges into the existing file, keeps other MCP servers and unknown keys, and replaces only the `agent-memory` entry. Re-running it changes nothing. It refuses to write a file it cannot parse, and it writes nothing at all when any of its planned files is refused. If a write fails after planning, every file already written in that run is restored. The generated files contain absolute paths for this machine, so they are added to `.gitignore` in a marked block. If one of them is already tracked by git, the installer prints the `git rm --cached` command to run.
+
+Manage the integrations with `agent-memory integrations`:
+
+| Command | What it does |
+| --- | --- |
+| `integrations list` | Prints each host, its config file and its detection signals (JSON). |
+| `integrations status [host]` | Prints `installed`, `stale` (points at another checkout), `absent` or `invalid` for the config, the hooks where they apply, and whether the gitignore block lists the file (JSON). Read-only. |
+| `integrations doctor` | Checks the Node version, the server build, file modes, the gitignore block, each config and git tracking. Exits 1 on any failure. Read-only. |
+| `integrations install <host>` | The same as `install <host>`. |
+| `integrations install --all-detected` | Installs each host whose signal exists in the project (for example `.cursor/`). Opt-in: nothing is installed without the flag. |
+| `integrations uninstall <host>` | Removes only the kit's own entries: the `agent-memory` MCP entry, the hooks whose script is `claude-code-hook.js`, and its gitignore line. Sibling servers, other hooks and settings are kept. Files left empty are deleted. The memory database and `.agent-memory/` are never touched. |
+
+Running `uninstall` twice is safe: the second run reports that the host is not configured. Reinstalling after a moved checkout replaces the stale hook entry in place rather than adding a second one.
 
 Verification status:
 

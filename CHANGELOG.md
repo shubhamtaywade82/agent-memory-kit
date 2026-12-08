@@ -12,6 +12,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - MCP write tools `mem_session_start`, `mem_record` and `mem_session_end`, with the same redaction and project scope as the CLI. They are refused for sessions owned by another project, with the same error as an unknown session. Bounds: session IDs 200 characters, prompts 8,000, tool input and output 64,000 each, file lists 100 entries of 500 characters. Oversized input is refused, not truncated.
 - `AGENT_MEMORY_MCP_READ_ONLY=true` hides and refuses the write tools.
 - `MemoryService.projectOfSession()` and an optional project argument on `completeSession(sessionId, projectId?)`. With a project, a session from another project is refused.
+- `agent-memory integrations` (HOST-002): `list` and `status` report each host's state read-only. `doctor` checks the Node version, the server build, file modes, the gitignore block, each config and git tracking, and exits 1 on a failure. `install --all-detected` installs only the hosts whose project signal exists. `uninstall <host>` removes only the kit's own entries, and never the memory database. `install <host>` keeps working as an alias.
 - An MCP conformance suite runs the reference `@modelcontextprotocol/sdk` client (a devDependency, pinned to 1.32.2) against the server. The server itself still has no runtime dependencies.
 
 ### Changed
@@ -23,6 +24,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Reinstalling after a checkout moved appended a second Claude Code hook for each event, because the kit matched only the current absolute path. A kit entry is now recognised by its script name and replaced in place.
+- A failed install no longer leaves the files it had already written. Every write in one install is rolled back, and a rollback failure is named in the error instead of being hidden.
 - An embedding with a non-finite component is no longer stored. The observation is still recorded for keyword search. Before, the vector was stored as `null`, and semantic search could then fail on it.
 - Migration 2 no longer replaces unreadable `facts` or `files` with `[]`, or clears an unreadable summary. It leaves them for migration 4 to quarantine, so no data is discarded silently (AMK-003).
 - `toolName` is redacted and bounded to 200 characters before any compressor sees it. Previously a compressor, including a configured LLM provider, received the raw tool name, which can carry credentials (AMK-002). Redaction runs before truncation, so a credential cannot leak as a prefix.

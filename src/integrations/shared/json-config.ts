@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { atomicWrite } from './write-plan.js';
 
 export type JsonObject = Record<string, unknown>;
 export type WriteOutcome = 'created' | 'updated' | 'unchanged';
@@ -56,14 +57,40 @@ export function mergeOpencode(doc: JsonObject, name: string, entry: JsonObject, 
   };
 }
 
-/** Atomic replace: writes a sibling temp file and renames it over the target. Skips the write when content is identical. */
+/**
+ * Removes the kit's own entry from an MCP config, keeping every sibling server. Returns the same object when the entry is absent.
+ * A `mcpServers` map left empty is removed, so no empty scaffolding remains.
+ */
+export function removeMcpServer(doc: JsonObject, name: string, path: string): JsonObject {
+  const servers = objectAt(doc, 'mcpServers', path);
+  if (!(name in servers)) return doc;
+  const { [name]: _removed, ...rest } = servers;
+  const next = { ...doc };
+  if (Object.keys(rest).length === 0) delete next.mcpServers;
+  else next.mcpServers = rest;
+  return next;
+}
+
+/** OpenCode counterpart of removeMcpServer. Removes `mcp.servers.<name>` and drops `mcp` and `servers` when they end up empty. */
+export function removeOpencodeServer(doc: JsonObject, name: string, path: string): JsonObject {
+  const mcp = objectAt(doc, 'mcp', path);
+  const servers = objectAt(mcp, 'servers', path);
+  if (!(name in servers)) return doc;
+  const { [name]: _removed, ...rest } = servers;
+  const nextMcp: JsonObject = { ...mcp };
+  if (Object.keys(rest).length === 0) delete nextMcp.servers;
+  else nextMcp.servers = rest;
+  const next = { ...doc };
+  if (Object.keys(nextMcp).length === 0) delete next.mcp;
+  else next.mcp = nextMcp;
+  return next;
+}
+
+/** Atomic replace that skips identical content. Delegates the write to the shared atomic primitive. */
 export function writeTextIfChanged(path: string, next: string): WriteOutcome {
   const existed = existsSync(path);
   if (existed && readFileSync(path, 'utf8') === next) return 'unchanged';
-  mkdirSync(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, next, 'utf8');
-  renameSync(temp, path);
+  atomicWrite(path, next);
   return existed ? 'updated' : 'created';
 }
 
@@ -100,4 +127,41 @@ export function planGitignoreEntries(root: string, entries: readonly string[]): 
     content = `${prefix}${block.join(eol)}${eol}`;
   }
   return { path, content };
+}
+
+/**
+ * Plans removal of the given entries from the agent-memory block. Lines outside the block are untouched. A block with
+ * no entries left is removed with its markers. Throws on an unterminated block. `changed` is false when nothing matched.
+ */
+export function planGitignoreRemoval(root: string, entries: readonly string[]): GitignorePlan & { changed: boolean } {
+  const path = join(root, '.gitignore');
+  if (!existsSync(path)) return { path, content: '', changed: false };
+  const current = readFileSync(path, 'utf8');
+  const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  const lines = current.split(/\r?\n/);
+  const start = lines.indexOf(GITIGNORE_BLOCK_START);
+  if (start === -1) return { path, content: current, changed: false };
+  const end = lines.indexOf(GITIGNORE_BLOCK_END, start + 1);
+  if (end === -1) {
+    throw new Error(`${path} has an unterminated agent-memory block (missing "${GITIGNORE_BLOCK_END}"); refusing to edit it.`);
+  }
+  const before = lines.slice(start + 1, end).map((line) => line.trim()).filter((line) => line !== '');
+  if (!before.some((line) => entries.includes(line))) return { path, content: current, changed: false };
+  const remaining = before.filter((line) => !entries.includes(line));
+  const content = remaining.length === 0
+    ? [...lines.slice(0, start), ...lines.slice(end + 1)].join(eol)
+    : [...lines.slice(0, start), GITIGNORE_BLOCK_START, ...remaining, GITIGNORE_BLOCK_END, ...lines.slice(end + 1)].join(eol);
+  return { path, content, changed: true };
+}
+
+/** Read-only check: is `entry` listed in the agent-memory block? An unterminated block is reported, not repaired. */
+export function gitignoreEntryState(root: string, entry: string): 'listed' | 'absent' | 'unreadable' {
+  const path = join(root, '.gitignore');
+  if (!existsSync(path)) return 'absent';
+  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+  const start = lines.indexOf(GITIGNORE_BLOCK_START);
+  if (start === -1) return 'absent';
+  const end = lines.indexOf(GITIGNORE_BLOCK_END, start + 1);
+  if (end === -1) return 'unreadable';
+  return lines.slice(start + 1, end).some((line) => line.trim() === entry) ? 'listed' : 'absent';
 }

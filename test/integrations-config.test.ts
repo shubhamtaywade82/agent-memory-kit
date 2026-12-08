@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HOSTS } from '../src/integrations/registry.js';
-import { planClaudeCodeHooks, serverSpec } from '../src/integrations/shared/install.js';
+import { planClaudeCodeHooks } from '../src/integrations/shared/claude-hooks.js';
+import { serverSpec } from '../src/integrations/shared/install.js';
 import {
   GITIGNORE_BLOCK_END,
   GITIGNORE_BLOCK_START,
