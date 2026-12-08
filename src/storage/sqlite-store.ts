@@ -222,7 +222,7 @@ export class MemoryStore implements MemoryRepository {
   startSession(input: SessionInput, now = new Date().toISOString()): Session {
     this.db.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt)
       VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET ended_at = NULL, summary_json = NULL
+      ON CONFLICT(id) DO UPDATE SET ended_at = NULL, summary_json = NULL, prompt = excluded.prompt
       WHERE sessions.project_id = excluded.project_id`)
       .run(input.sessionId, input.projectId, input.cwd ?? null, input.agent ?? null, now, input.prompt);
     const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(input.sessionId) as unknown as SessionRow;

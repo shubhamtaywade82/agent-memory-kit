@@ -170,6 +170,15 @@ test('reopening the same session clears its previous completed summary', async (
   store.close();
 });
 
+test('reopening a session records the prompt of the new run', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'prompt-resume', projectId: 'resume-prompt', prompt: 'First task' });
+  memory.startSession({ sessionId: 'prompt-resume', projectId: 'resume-prompt', prompt: 'Second task' });
+  assert.equal(store.getSession('prompt-resume')?.prompt, 'Second task');
+  store.close();
+});
+
 test('compressor output is sanitized again before persistence', async () => {
   const store = new MemoryStore(':memory:');
   const unsafeCompressor = {
