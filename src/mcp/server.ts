@@ -36,8 +36,18 @@ function toolDefinitions() {
   ];
 }
 
+/**
+ * The project scope is set by the server's runtime configuration, not by the caller. A caller may repeat
+ * that scope, but it cannot select another project. Anything else is rejected, including non-string values.
+ */
+function resolveProjectId(args: Record<string, unknown>): string {
+  if (args.projectId === undefined || args.projectId === '') return defaultProjectId;
+  if (args.projectId === defaultProjectId) return defaultProjectId;
+  throw new Error(`projectId does not match this server's project scope`);
+}
+
 async function callTool(name: string, args: Record<string, unknown>) {
-  const projectId = typeof args.projectId === 'string' && args.projectId ? args.projectId : defaultProjectId;
+  const projectId = resolveProjectId(args);
   switch (name) {
     case 'mem_index':
       return resultText(memory.getIndex(projectId, typeof args.limit === 'number' ? args.limit : 50));
