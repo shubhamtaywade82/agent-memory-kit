@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configurationFor } from '../src/integrations/configurations.js';
 import { HOST_IDS } from '../src/integrations/registry.js';
+import { GITIGNORE_BLOCK_END, GITIGNORE_BLOCK_START } from '../src/integrations/shared/json-config.js';
 import { serverSpec } from '../src/integrations/shared/server-spec.js';
 import { installHost } from '../src/integrations/shared/install.js';
 import { doctor, hostStatus, uninstallHost } from '../src/integrations/manager.js';
@@ -45,10 +47,10 @@ test('every host declares its config files, and every gitignore entry is one of 
   }
 });
 
-test('claude-code owns the MCP entry and the hooks file, and gitignores only the MCP config', () => {
+test('claude-code gitignores both of its files, because both hold absolute paths for this machine', () => {
   const adapter = configurationFor('claude-code');
   assert.deepEqual(adapter.relativeConfigPaths, ['.mcp.json', '.claude/settings.local.json']);
-  assert.deepEqual(adapter.gitignoreEntries, ['.mcp.json']);
+  assert.deepEqual(adapter.gitignoreEntries, ['.mcp.json', '.claude/settings.local.json']);
 });
 
 test('plan returns the writes, hooks first, and touches nothing in the project', () => {
@@ -231,6 +233,62 @@ test('opencode planning refuses when opencode.jsonc exists, and writes nothing',
     writeFileSync(join(p.root, 'opencode.jsonc'), '{}');
     assert.throws(() => configurationFor('opencode').plan(p.root, serverSpec(p.root)), /opencode\.jsonc exists/);
     assert.equal(existsSync(join(p.root, 'opencode.json')), false);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('install lists both claude-code files in the gitignore block, keeps user lines, and a re-install changes nothing', () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, '.gitignore'), 'node_modules/\n');
+    installHost('claude-code', p.root);
+    const first = readFileSync(join(p.root, '.gitignore'), 'utf8');
+    assert.match(first, /^node_modules\/$/m);
+    assert.match(first, /^\.mcp\.json$/m);
+    assert.match(first, /^\.claude\/settings\.local\.json$/m);
+    installHost('claude-code', p.root);
+    assert.equal(readFileSync(join(p.root, '.gitignore'), 'utf8'), first);
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('an install from before the hooks file was listed reports gitignore absent, and the next install lists it', () => {
+  const p = project();
+  try {
+    installHost('claude-code', p.root);
+    // The block written by the previous release listed only the MCP config.
+    writeFileSync(join(p.root, '.gitignore'), `${GITIGNORE_BLOCK_START}\n.mcp.json\n${GITIGNORE_BLOCK_END}\n`);
+    assert.equal(hostStatus('claude-code', p.root).gitignore, 'absent');
+    installHost('claude-code', p.root);
+    assert.equal(hostStatus('claude-code', p.root).gitignore, 'listed');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('uninstall removes both claude-code lines and the block they sat in, and keeps the user lines', () => {
+  const p = project();
+  try {
+    writeFileSync(join(p.root, '.gitignore'), 'node_modules/\n');
+    installHost('claude-code', p.root);
+    uninstallHost('claude-code', p.root);
+    assert.equal(readFileSync(join(p.root, '.gitignore'), 'utf8'), 'node_modules/\n');
+  } finally {
+    p.cleanup();
+  }
+});
+
+test('a claude-code file that the gitignore block lists and git tracks is reported by install and doctor', () => {
+  const p = project();
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: p.root });
+    installHost('claude-code', p.root);
+    execFileSync('git', ['add', '-f', '.claude/settings.local.json'], { cwd: p.root });
+    const report = installHost('claude-code', p.root);
+    assert.ok(report.warnings.some((warning) => warning.startsWith('.claude/settings.local.json is tracked by git')), report.warnings.join('\n'));
+    assert.ok(doctor(p.root).some((check) => check.name === 'claude-code tracked' && check.detail.startsWith('.claude/settings.local.json is tracked by git')));
   } finally {
     p.cleanup();
   }

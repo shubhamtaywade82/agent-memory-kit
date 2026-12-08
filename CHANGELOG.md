@@ -21,7 +21,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The Claude Code SessionStart context uses the same evidence helper, `src/core/evidence.ts`. Its output is unchanged.
 - `install` takes a host argument. `install` with no target or an unknown target exits 1 and lists the supported hosts. `install claude-code` keeps its behaviour and now also writes `.mcp.json`.
 - `install` no longer loads `node:sqlite`, so it no longer prints the experimental-API warning.
-- Install, uninstall, `status` and `doctor` reach every host through one configuration contract (`HostConfigurationAdapter`, HOST-003). Claude Code's state is the aggregate of its MCP entry and its hooks: `installed`, `missing`, `partial`, `stale` or `invalid`. `integrations status` JSON gains a `state` field; its other fields are unchanged. `install claude-code` and `uninstall claude-code` behave as before.
+- Install, uninstall, `status` and `doctor` reach every host through one configuration contract (`HostConfigurationAdapter`, HOST-003). Claude Code's state is the aggregate of its MCP entry and its hooks: `installed`, `missing`, `partial`, `stale` or `invalid`. `integrations status` JSON gains a `state` field; its other fields are unchanged.
+- The Claude Code hooks file, `.claude/settings.local.json`, is now listed in the project's `.gitignore` block with `.mcp.json`, because it holds absolute paths for this machine. An existing install gets the line on its next `install claude-code`. Until then `integrations status` reports `gitignore: absent`. `install` and `doctor` also warn when that file is tracked by git.
 
 ### Fixed
 

@@ -160,7 +160,7 @@ export function doctor(root: string): DoctorCheck[] {
       checks.push(check(`${hostId} config`, 'ok', 'not configured', hostId));
     } else if (state === 'installed') {
       checks.push(check(`${hostId} config`, 'ok', `${configPath} registers the server for this checkout`, hostId));
-      const tracked = trackedWarnings(root, [configPath]);
+      const tracked = trackedWarnings(root, configurationFor(hostId).gitignoreEntries);
       for (const warning of tracked) checks.push(check(`${hostId} tracked`, 'warn', warning, hostId));
     } else if (state === 'stale') {
       checks.push(check(`${hostId} config`, 'warn', `${configPath} points at another checkout. Run: agent-memory integrations install ${hostId}`, hostId));

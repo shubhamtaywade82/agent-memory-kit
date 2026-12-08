@@ -28,9 +28,8 @@ function uninstallHooks(root: string): ConfigWrite[] {
  */
 export const claudeCodeConfiguration: HostConfigurationAdapter = {
   relativeConfigPaths: [definition.relativeConfigPath, SETTINGS_RELATIVE_PATH],
-  // The hooks file also holds absolute paths. It is not listed here: listing it would change the gitignore block of
-  // every existing install, which this change does not do.
-  gitignoreEntries: [definition.relativeConfigPath],
+  // Both files hold absolute paths for this machine, so both are listed in the project gitignore.
+  gitignoreEntries: [definition.relativeConfigPath, SETTINGS_RELATIVE_PATH],
   inspect: (root) => installation(
     'claude-code',
     root,
