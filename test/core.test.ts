@@ -275,6 +275,22 @@ test('session summary is built from its own observations even after 200 newer pr
   store.close();
 });
 
+test('rule-based summary takes next steps only from explicit markers in evidence', () => {
+  const observation = (id: number, facts: string[]) => ({
+    id, sessionId: 's-next', projectId: 'next-demo', createdAt: '2026-01-01T00:00:00.000Z', toolName: 'Edit',
+    type: 'change' as const, title: `Change ${id}`, narrative: 'Changed billing rounding', facts, files: [],
+    rawTokens: 10, tokens: 5,
+  });
+  const summary = new RuleBasedCompressor().summarize({
+    prompt: 'Fix billing rounding',
+    observations: [
+      observation(1, ['TODO: rotate the billing key after deploy', 'Rounding uses half-even']),
+      observation(2, ['Next, the cache warms up on the first request']),
+    ],
+  });
+  assert.deepEqual(summary.nextSteps, ['rotate the billing key after deploy']);
+});
+
 function withDatabase(run: (database: string) => void): void {
   const directory = mkdtempSync(join(tmpdir(), 'agent-memory-schema-'));
   try {
