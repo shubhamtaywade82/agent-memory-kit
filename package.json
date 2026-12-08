@@ -4,19 +4,48 @@
   "description": "Local-first persistent memory for AI agents with compact observations and progressive retrieval.",
   "license": "MIT",
   "type": "module",
-  "keywords": ["agent-memory", "ai-agents", "claude-code", "mcp", "sqlite", "fts5"],
-  "repository": { "type": "git", "url": "git+https://github.com/shubhamtaywade82/agent-memory-kit.git" },
+  "keywords": [
+    "agent-memory",
+    "ai-agents",
+    "claude-code",
+    "mcp",
+    "sqlite",
+    "fts5"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shubhamtaywade82/agent-memory-kit.git"
+  },
   "homepage": "https://github.com/shubhamtaywade82/agent-memory-kit#readme",
-  "bugs": { "url": "https://github.com/shubhamtaywade82/agent-memory-kit/issues" },
-  "engines": { "node": ">=22.16.0" },
-  "publishConfig": { "access": "public" },
+  "bugs": {
+    "url": "https://github.com/shubhamtaywade82/agent-memory-kit/issues"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "types": "./dist/src/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/src/index.d.ts", "import": "./dist/src/index.js" },
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
     "./types": "./dist/src/core/types.js"
   },
-  "bin": { "agent-memory": "./dist/src/cli.js" },
-  "files": ["dist/src/**", "README.md", "LICENSE", "CHANGELOG.md", "docs/**", "examples/**", ".env.example"],
+  "bin": {
+    "agent-memory": "./dist/src/cli.js"
+  },
+  "files": [
+    "dist/src/**",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs/**",
+    "examples/**",
+    ".env.example"
+  ],
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\"",
     "build": "tsc -p tsconfig.json",
@@ -28,6 +57,7 @@
     "start:hook": "node dist/src/adapters/claude-code-hook.js"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.3"
   }

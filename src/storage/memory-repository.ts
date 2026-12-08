@@ -30,4 +30,5 @@ export interface MemoryRepository {
   deleteSession(sessionId: string, projectId: string): boolean;
   lastSummary(projectId: string): Session | null;
   tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number };
+  quarantineSummary(): Array<{ sourceTable: string; reason: string; count: number }>;
 }

@@ -2,6 +2,38 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/) while below 1.0.0.
 
+## [Unreleased]
+
+### Added
+
+- `agent-memory install <claude-code|cursor|antigravity|opencode>` registers the MCP server in each host's project config: `.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json` and `opencode.json`. The OpenCode entry follows the current schema at `https://opencode.ai/config.json`.
+- Installs plan every write before touching any file. They keep other MCP servers, settings and unknown keys, replace only the `agent-memory` entry, and are idempotent. A malformed or non-object config file is refused, and nothing is written. An `opencode.jsonc` file makes the OpenCode install refuse, because two OpenCode configs would conflict.
+- Generated host configs are listed in a marked block in the project's `.gitignore`. Each write goes through a temp file and rename.
+- MCP write tools `mem_session_start`, `mem_record` and `mem_session_end`, with the same redaction and project scope as the CLI. They are refused for sessions owned by another project, with the same error as an unknown session. Bounds: session IDs 200 characters, prompts 8,000, tool input and output 64,000 each, file lists 100 entries of 500 characters. Oversized input is refused, not truncated.
+- `AGENT_MEMORY_MCP_READ_ONLY=true` hides and refuses the write tools.
+- `MemoryService.projectOfSession()` and an optional project argument on `completeSession(sessionId, projectId?)`. With a project, a session from another project is refused.
+- `agent-memory integrations` (HOST-002): `list` and `status` report each host's state read-only. `doctor` checks the Node version, the server build, file modes, the gitignore block, each config and git tracking, and exits 1 on a failure. `install --all-detected` installs only the hosts whose project signal exists. `uninstall <host>` removes only the kit's own entries, and never the memory database. `install <host>` keeps working as an alias.
+- An MCP conformance suite runs the reference `@modelcontextprotocol/sdk` client (a devDependency, pinned to 1.32.2) against the server. The server itself still has no runtime dependencies.
+
+### Changed
+
+- MCP results for `mem_index`, `mem_search`, `mem_get` and `mem_session_end`, and the observation from `mem_record`, are now wrapped in a `<memory-evidence trust="untrusted">` block. The JSON sits between the label and the closing tag. Clients that parsed these results as bare JSON must update.
+- The Claude Code SessionStart context uses the same evidence helper, `src/core/evidence.ts`. Its output is unchanged.
+- `install` takes a host argument. `install` with no target or an unknown target exits 1 and lists the supported hosts. `install claude-code` keeps its behaviour and now also writes `.mcp.json`.
+- `install` no longer loads `node:sqlite`, so it no longer prints the experimental-API warning.
+- Install, uninstall, `status` and `doctor` reach every host through one configuration contract (`HostConfigurationAdapter`, HOST-003). Claude Code's state is the aggregate of its MCP entry and its hooks: `installed`, `missing`, `partial`, `stale` or `invalid`. `integrations status` JSON gains a `state` field; its other fields are unchanged. `install claude-code` and `uninstall claude-code` behave as before.
+
+### Fixed
+
+- Reinstalling after a checkout moved appended a second Claude Code hook for each event, because the kit matched only the current absolute path. A kit entry is now recognised by its script name and replaced in place.
+- A failed install no longer leaves the files it had already written. Every write in one install is rolled back, and a rollback failure is named in the error instead of being hidden.
+- An embedding with a non-finite component is no longer stored. The observation is still recorded for keyword search. Before, the vector was stored as `null`, and semantic search could then fail on it.
+- Migration 2 no longer replaces unreadable `facts` or `files` with `[]`, or clears an unreadable summary. It leaves them for migration 4 to quarantine, so no data is discarded silently (AMK-003).
+- `toolName` is redacted and bounded to 200 characters before any compressor sees it. Previously a compressor, including a configured LLM provider, received the raw tool name, which can carry credentials (AMK-002). Redaction runs before truncation, so a credential cannot leak as a prefix.
+- On POSIX, the `.agent-memory/` directory is created `0700`, and the database and its `-wal` and `-shm` files are `0600`, whatever the umask. Existing files are tightened on open. `install` creates the directory the same way. Windows does not enforce mode bits (AMK-001). See `SECURITY.md`.
+- Schema version 4 (AMK-003). The migration creates a `quarantine` table. Malformed rows and values are copied into it, redacted, with their reason, and removed from the active tables. A one-line notice goes to stderr when rows are moved. Stored JSON that is malformed now throws `StoredRecordError` naming the table, row and column, where the store used to return an empty default. `agent-memory stats` lists the counts by table and reason. There is no restore command yet.
+- Bounds on stored and provider-bound text (AMK-004). Session prompts are redacted, then truncated to 8,000 characters. The MCP boundary still rejects longer prompts. Summary strings are truncated to 2,000 characters and lists to 50 items. The summariser receives at most 200 observations and the newest 64,000 characters of their text. Dropped observations stay in storage, but are left out of that session's summary.
+
 ## [0.1.0] - Unreleased
 
 Initial prototype import from the Agent Memory Kit v0.1.0 archive. Changes made after the import are listed under Changed and Fixed.
