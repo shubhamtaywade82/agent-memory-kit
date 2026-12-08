@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -234,5 +234,138 @@ test('MCP negotiates a supported protocol version and falls back to the latest',
     assert.equal(versions.get(3), '2025-06-18');
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function runInstall(host: string, project: string) {
+  return spawnSync(process.execPath, [cli, 'install', host, '--project', project], { encoding: 'utf8' });
+}
+
+type McpEntry = { command: string; args: string[]; env: Record<string, string> };
+
+test('install cursor adds an MCP entry, keeps other servers, and is idempotent', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-cursor-'));
+  try {
+    mkdirSync(join(project, '.cursor'), { recursive: true });
+    writeFileSync(join(project, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { github: { command: 'gh-mcp', args: ['serve'] } } }));
+    assert.equal(runInstall('cursor', project).status, 0);
+    const second = runInstall('cursor', project);
+    assert.equal(second.status, 0, second.stderr);
+    const config = JSON.parse(readFileSync(join(project, '.cursor', 'mcp.json'), 'utf8')) as { mcpServers: Record<string, McpEntry> };
+    assert.deepEqual(config.mcpServers.github, { command: 'gh-mcp', args: ['serve'] });
+    assert.equal(Object.keys(config.mcpServers).filter((name) => name === 'agent-memory').length, 1);
+    assert.equal(config.mcpServers['agent-memory']?.env.AGENT_MEMORY_PROJECT_ID, project);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('the MCP entry written for cursor starts a working server', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-entry-'));
+  try {
+    assert.equal(runInstall('cursor', project).status, 0);
+    const config = JSON.parse(readFileSync(join(project, '.cursor', 'mcp.json'), 'utf8')) as { mcpServers: Record<string, McpEntry> };
+    const entry = config.mcpServers['agent-memory'];
+    assert.ok(entry);
+    const response = spawnSync(entry.command, entry.args, {
+      encoding: 'utf8',
+      input: `${[
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }),
+        JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+      ].join('\n')}\n`,
+      env: { ...process.env, ...entry.env },
+    });
+    assert.equal(response.status, 0, response.stderr);
+    const tools = response.stdout.trim().split('\n')
+      .map((line) => JSON.parse(line) as { id: number; result?: { tools?: Array<{ name: string }> } })
+      .find((message) => message.id === 2)?.result?.tools?.map((tool) => tool.name) ?? [];
+    assert.ok(tools.includes('mem_index'));
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('install antigravity writes the workspace config under mcpServers', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-antigravity-'));
+  try {
+    assert.equal(runInstall('antigravity', project).status, 0);
+    const config = JSON.parse(readFileSync(join(project, '.agents', 'mcp_config.json'), 'utf8')) as { mcpServers: Record<string, McpEntry> };
+    assert.equal(config.mcpServers['agent-memory']?.env.AGENT_MEMORY_PROJECT_ID, project);
+    assert.match(config.mcpServers['agent-memory']?.args[0] ?? '', /mcp[\\/]server\.js$/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('install opencode registers a local server under mcp.servers', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-opencode-'));
+  try {
+    assert.equal(runInstall('opencode', project).status, 0);
+    const config = JSON.parse(readFileSync(join(project, 'opencode.json'), 'utf8')) as {
+      $schema?: string; mcp: { servers: Record<string, { type: string; command: string[]; environment: Record<string, string> }> };
+    };
+    assert.equal(config.$schema, 'https://opencode.ai/config.json');
+    const entry = config.mcp.servers['agent-memory'];
+    assert.equal(entry?.type, 'local');
+    assert.equal(entry?.command[0], process.execPath);
+    assert.match(entry?.command[1] ?? '', /mcp[\\/]server\.js$/);
+    assert.equal(entry?.environment.AGENT_MEMORY_PROJECT_ID, project);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('install refuses to overwrite a malformed MCP config', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-malformed-'));
+  try {
+    mkdirSync(join(project, '.agents'), { recursive: true });
+    const original = '{ "mcpServers": ';
+    writeFileSync(join(project, '.agents', 'mcp_config.json'), original);
+    const result = runInstall('antigravity', project);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /mcp_config\.json is not valid JSON/);
+    assert.equal(readFileSync(join(project, '.agents', 'mcp_config.json'), 'utf8'), original);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('install claude-code also registers the MCP server in .mcp.json and ignores generated configs', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-claude-mcp-'));
+  try {
+    const result = runInstall('claude-code', project);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '', 'install must not load node:sqlite, so it prints no ExperimentalWarning');
+    const config = JSON.parse(readFileSync(join(project, '.mcp.json'), 'utf8')) as { mcpServers: Record<string, McpEntry> };
+    assert.equal(config.mcpServers['agent-memory']?.env.AGENT_MEMORY_PROJECT_ID, project);
+    assert.match(readFileSync(join(project, '.gitignore'), 'utf8'), /^\.mcp\.json$/m);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('a refused install writes nothing: malformed hook settings block the MCP config too', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-atomic-'));
+  try {
+    mkdirSync(join(project, '.claude'), { recursive: true });
+    writeFileSync(join(project, '.claude', 'settings.local.json'), '{ "hooks": ');
+    const result = runInstall('claude-code', project);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /settings\.local\.json is not valid JSON/);
+    assert.equal(existsSync(join(project, '.mcp.json')), false);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test('install rejects an unknown host and lists the supported ones', () => {
+  const project = mkdtempSync(join(tmpdir(), 'agent-memory-unknown-host-'));
+  try {
+    const result = runInstall('windsurf', project);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Unknown install target: windsurf/);
+    assert.match(result.stderr, /claude-code, cursor, antigravity, opencode/);
+  } finally {
+    rmSync(project, { recursive: true, force: true });
   }
 });
