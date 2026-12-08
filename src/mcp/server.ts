@@ -111,16 +111,22 @@ async function handle(message: Record<string, unknown>): Promise<void> {
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on('line', (line) => {
   if (!line.trim()) return;
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(line);
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      void handle(value as Record<string, unknown>).catch((error: unknown) => {
-        // Keep stdout reserved for JSON-RPC. Diagnostics go to stderr.
-        process.stderr.write(`${safeStringify(error instanceof Error ? error.message : error)}\n`);
-      });
-    }
+    value = JSON.parse(line);
   } catch {
-    process.stderr.write('Ignored malformed JSON-RPC input\n');
+    write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    return;
   }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    write({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    return;
+  }
+  const message = value as Record<string, unknown>;
+  void handle(message).catch((error: unknown) => {
+    // Keep stdout reserved for JSON-RPC. Diagnostics go to stderr. The client gets a generic message only.
+    process.stderr.write(`${safeStringify(error instanceof Error ? error.message : error)}\n`);
+    if (message.id !== undefined) write({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Internal error' } });
+  });
 });
 input.on('close', () => memory.store.close());

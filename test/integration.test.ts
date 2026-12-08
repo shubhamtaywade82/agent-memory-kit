@@ -164,6 +164,22 @@ test('SessionStart context labels recalled memory as untrusted evidence and cann
   }
 });
 
+test('MCP answers malformed and non-object input with JSON-RPC errors instead of silence', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-memory-mcp-errors-'));
+  try {
+    const response = spawnSync(process.execPath, [mcp], {
+      encoding: 'utf8',
+      input: '{not json\n5\n',
+      env: { ...process.env, AGENT_MEMORY_DB: join(directory, 'memory.db'), AGENT_MEMORY_PROJECT_ID: 'mcp-errors' },
+    });
+    assert.equal(response.status, 0, response.stderr);
+    const messages = response.stdout.trim().split('\n').map((line) => JSON.parse(line) as { id: unknown; error?: { code: number } });
+    assert.deepEqual(messages.map((message) => [message.id, message.error?.code]), [[null, -32700], [null, -32600]]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('Claude Code lifecycle hooks persist an event across fresh processes', () => {
   const project = mkdtempSync(join(tmpdir(), 'agent-memory-hooks-'));
   const database = join(project, '.agent-memory', 'memory.db');
