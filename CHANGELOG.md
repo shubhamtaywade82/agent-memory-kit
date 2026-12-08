@@ -9,9 +9,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `agent-memory install <claude-code|cursor|antigravity|opencode>` registers the MCP server in each host's project config: `.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json` and `opencode.json`. The OpenCode entry follows the current schema at `https://opencode.ai/config.json`.
 - Installs plan every write before touching any file. They keep other MCP servers, settings and unknown keys, replace only the `agent-memory` entry, and are idempotent. A malformed or non-object config file is refused, and nothing is written. An `opencode.jsonc` file makes the OpenCode install refuse, because two OpenCode configs would conflict.
 - Generated host configs are listed in a marked block in the project's `.gitignore`. Each write goes through a temp file and rename.
+- MCP write tools `mem_session_start`, `mem_record` and `mem_session_end`, with the same redaction and project scope as the CLI. They are refused for sessions owned by another project, with the same error as an unknown session. Bounds: session IDs 200 characters, prompts 8,000, tool input and output 64,000 each, file lists 100 entries of 500 characters. Oversized input is refused, not truncated.
+- `AGENT_MEMORY_MCP_READ_ONLY=true` hides and refuses the write tools.
+- `MemoryService.projectOfSession()` and an optional project argument on `completeSession(sessionId, projectId?)`. With a project, a session from another project is refused.
+- An MCP conformance suite runs the reference `@modelcontextprotocol/sdk` client (a devDependency, pinned to 1.32.2) against the server. The server itself still has no runtime dependencies.
 
 ### Changed
 
+- MCP results for `mem_index`, `mem_search`, `mem_get` and `mem_session_end`, and the observation from `mem_record`, are now wrapped in a `<memory-evidence trust="untrusted">` block. The JSON sits between the label and the closing tag. Clients that parsed these results as bare JSON must update.
+- The Claude Code SessionStart context uses the same evidence helper, `src/core/evidence.ts`. Its output is unchanged.
 - `install` takes a host argument. `install` with no target or an unknown target exits 1 and lists the supported hosts. `install claude-code` keeps its behaviour and now also writes `.mcp.json`.
 - `install` no longer loads `node:sqlite`, so it no longer prints the experimental-API warning.
 

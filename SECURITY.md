@@ -34,7 +34,9 @@ No network request is made by default. The optional LLM compressor and the optio
 
 - The database file is not encrypted. Protect it with file permissions.
 - Generated host MCP configs (`.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json`, `opencode.json`) contain this machine's absolute paths and the project's memory database path. The installer adds them to `.gitignore`. Review the file before committing it anyway.
-- MCP tools are retrieval-only today. Any host with the MCP server configured can read every observation in its pinned project scope. Scope is a configuration boundary, not authentication.
+- Any host with the MCP server configured can read every observation in its pinned project scope, and can write observations and summaries into sessions of that scope. Scope is a configuration boundary, not authentication. Set `AGENT_MEMORY_MCP_READ_ONLY=true` to disable the write tools.
+- **Write poisoning.** A host can write text that later comes back through `mem_search`. Memory text is returned inside a `trust="untrusted"` evidence block, and stored text cannot close that block early. Clients must still not treat recalled text as instructions.
+- MCP writes are refused for sessions owned by another project. Those refusals are identical to the refusal for an unknown session, so a caller cannot use them to probe which session IDs exist.
 - `projectId` is a logical partition, not an authentication boundary (`docs/architecture.md`, Isolation).
 - Stored memory is untrusted evidence. Agents must not treat it as instructions.
 - Redaction is defence in depth. It is not a guarantee that every secret is detected.
@@ -42,5 +44,5 @@ No network request is made by default. The optional LLM compressor and the optio
 ## Supply chain
 
 - The package has no runtime dependencies.
-- Development dependencies are `typescript` and `@types/node`, pinned in `package-lock.json`.
+- Development dependencies are `typescript`, `@types/node` and `@modelcontextprotocol/sdk` (pinned to 1.32.2). The SDK is the reference client for the MCP conformance tests. It brings about 95 packages into `node_modules` for development only. None ships with the package. All are pinned in `package-lock.json`.
 - CI pins its actions by full commit SHA and runs `npm ci` against the lockfile.

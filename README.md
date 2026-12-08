@@ -100,9 +100,9 @@ node /absolute/path/to/agent-memory-kit/dist/src/cli.js install cursor --project
 | Host | Command | Project file written | Capture today |
 | --- | --- | --- | --- |
 | Claude Code | `install claude-code` | `.mcp.json` and hooks in `.claude/settings.local.json` | Automatic (hooks) |
-| Cursor | `install cursor` | `.cursor/mcp.json` | Retrieval only |
-| Google Antigravity (`agy`) | `install antigravity` | `.agents/mcp_config.json` | Retrieval only |
-| OpenCode | `install opencode` | `opencode.json` | Retrieval only |
+| Cursor | `install cursor` | `.cursor/mcp.json` | Agent-driven, through the MCP write tools |
+| Google Antigravity (`agy`) | `install antigravity` | `.agents/mcp_config.json` | Agent-driven, through the MCP write tools |
+| OpenCode | `install opencode` | `opencode.json` | Agent-driven, through the MCP write tools |
 
 Each installer merges into the existing file, keeps other MCP servers and unknown keys, and replaces only the `agent-memory` entry. Re-running it changes nothing. It refuses to write a file it cannot parse, and it writes nothing at all when any of its planned files is refused. The generated files contain absolute paths for this machine, so they are added to `.gitignore` in a marked block. If one of them is already tracked by git, the installer prints the `git rm --cached` command to run.
 
@@ -113,7 +113,14 @@ Verification status:
 - **Cursor and Claude Code:** the file formats come from earlier research and have not been re-checked against the current documentation.
 - **None of the four hosts** has been started against this server in CI. Confirm each one by asking the agent to call `mem_stats`.
 
-MCP exposes retrieval only (`mem_index`, `mem_search`, `mem_get`, `mem_stats`). Other hosts can capture sessions through the CLI (`session-start`, `record`, `session-end`) from their own hook systems until MCP write tools are added.
+MCP exposes seven tools:
+
+- Retrieval: `mem_index`, `mem_search`, `mem_get`, `mem_stats`.
+- Write: `mem_session_start`, `mem_record`, `mem_session_end`. They take the same redaction and project scope as the CLI. Memory tool calls (`mem_*`) are never recorded as observations.
+
+Write capture over MCP is **agent-driven**: the model has to call the tools, so the host's instructions must ask for it. Nothing is captured automatically, unlike Claude Code's hooks. Set `AGENT_MEMORY_MCP_READ_ONLY=true` in the MCP entry's `env` to hide and refuse the write tools.
+
+Memory text returned by `mem_index`, `mem_search`, `mem_get`, `mem_session_end` and the observation from `mem_record` is wrapped in a `<memory-evidence trust="untrusted">` block. Clients that parsed those results as bare JSON must read the JSON between the label and the closing tag.
 
 ## Connect through MCP
 
