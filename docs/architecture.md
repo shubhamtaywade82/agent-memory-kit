@@ -46,12 +46,10 @@ sequenceDiagram
     Embed-->>Service: Vector
   end
   Service->>DB: Persist observation and FTS index
-  Host->>Adapter: Stop (turn checkpoint)
-  Adapter->>Service: Complete checkpoint
-  Service->>DB: Persist structured summary
+  Host->>Adapter: Stop (after each turn; observations are already persisted, no summary)
   Host->>Adapter: SessionEnd (final lifecycle boundary)
   Adapter->>Service: Finalize session
-  Service->>DB: Persist final structured summary
+  Service->>DB: Persist structured summary
 ```
 
 ## Search path
