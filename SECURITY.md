@@ -2,11 +2,9 @@
 
 ## Status
 
-Agent Memory Kit `0.1.0` is a prototype. It has no support commitment and no security release process. Do not use it with a database shared across trust domains until the defects listed in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md) §5 are fixed. In particular:
+Agent Memory Kit `0.1.0` is a prototype. It has no support commitment and no security release process. Do not use it with a database shared across trust domains. Authentication is not implemented, so any process that can open the database file has full access. Defects F5–F20 in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md) §5 remain open.
 
-- **F4:** project scoping at the MCP boundary is set by the caller, not by authentication. Open.
-
-F1, F2 and F3 are fixed in the source. A database written before the F1 fix still holds unredacted session prompts and summaries. Delete that database, or wait for a migration, before you use it with sensitive prompts.
+F1, F2, F3 and F4 are fixed in the source. F4 limits which project an MCP caller can select. It is not authentication. A database written before the F1 fix still holds unredacted session prompts and summaries. Delete that database, or wait for a migration, before you use it with sensitive prompts.
 
 ## Reporting a vulnerability
 

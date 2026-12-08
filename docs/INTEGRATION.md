@@ -1,6 +1,6 @@
 # Integration contract
 
-This repository is the standalone Agent Memory Kit. It is developed independently and can be installed by any TypeScript project. Agentic SDLC Kit consumes selected parts of it through an explicit boundary. This document defines both modes, the boundary, and the versioning rules. Read `PROTOTYPE_AUDIT.md` first. F1–F3 are fixed in this source. F4 is open and blocks use with shared storage.
+This repository is the standalone Agent Memory Kit. It is developed independently and can be installed by any TypeScript project. Agentic SDLC Kit consumes selected parts of it through an explicit boundary. This document defines both modes, the boundary, and the versioning rules. Read `PROTOTYPE_AUDIT.md` first. F1–F4 are fixed in this source for the scope each finding describes. Authentication is not implemented, so a shared database still needs an access boundary outside this package.
 
 ## 1. Standalone mode
 
@@ -22,7 +22,7 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
 - **Configuration.** Environment variables, optionally from a `.env` file in the working directory. See `.env.example`. LLM compression and embeddings are off by default.
 - **Limits in standalone use.**
   - Session prompts are redacted before storage (F1). Rows written before that fix are not, so delete such a database before you use it with sensitive prompts.
-  - Do not share one database across trust domains. Project scope is not authentication (F4).
+  - Do not share one database across trust domains. Project scope is not authentication. The MCP server pins its project scope to its configuration (F4).
   - Back up the database file directly. The package has no backup or delete command (F7).
 - **Versioning.** Version `0.x`. Breaking changes to exported types may land in any minor release. Pin the tarball version in consuming projects.
 
