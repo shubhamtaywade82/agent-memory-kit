@@ -167,3 +167,60 @@ test('compressor output is sanitized again before persistence', async () => {
   assert.doesNotMatch(serialized, /plain-secret-value|hidden/);
   store.close();
 });
+
+test('session prompts are redacted before they are persisted', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({
+    sessionId: 'prompt-secret', projectId: 'prompt-demo',
+    prompt: 'Rotate OPENAI_API_KEY=sk-test-12345678901234567890 for the billing job',
+  });
+  const stored = store.getSession('prompt-secret');
+  assert.ok(stored);
+  assert.doesNotMatch(stored.prompt, /sk-test-12345678901234567890/);
+  assert.match(stored.prompt, /OPENAI_API_KEY=\[REDACTED\] for the billing job/);
+  store.close();
+});
+
+test('session summaries are redacted before they are returned or persisted', async () => {
+  const store = new MemoryStore(':memory:');
+  const leakySummaryCompressor = {
+    compress: () => ({ type: 'other' as const, title: 'Result', narrative: 'Done', facts: [], files: [] }),
+    summarize: () => ({
+      request: 'Fix token=plain-secret-value handling',
+      investigated: ['https://deploy:hunter2@git.example.com/org/repo.git'],
+      learned: ['AWS key AKIAIOSFODNN7EXAMPLE was in the config'],
+      completed: ['Rotated sk-test-12345678901234567890'],
+      nextSteps: [],
+    }),
+  };
+  const memory = new MemoryService(store, leakySummaryCompressor);
+  memory.startSession({ sessionId: 's7', projectId: 'summary-redaction', prompt: 'Fix token handling' });
+  await memory.recordToolEvent({ sessionId: 's7', projectId: 'summary-redaction', toolName: 'Edit', input: 'edit', output: 'changed' });
+  const returned = await memory.completeSession('s7');
+  const persisted = store.getSession('s7')?.summary;
+  const forbidden = /plain-secret-value|hunter2|AKIAIOSFODNN7EXAMPLE|sk-test-12345678901234567890/;
+  assert.doesNotMatch(JSON.stringify(returned), forbidden);
+  assert.doesNotMatch(JSON.stringify(persisted), forbidden);
+  assert.doesNotMatch(JSON.stringify(memory.getIndex('summary-redaction').summary), forbidden);
+  assert.match(JSON.stringify(persisted), /REDACTED/);
+  store.close();
+});
+
+test('malformed summarizer output falls back to the deterministic summary', async () => {
+  const store = new MemoryStore(':memory:');
+  const malformedCompressor = {
+    compress: () => ({ type: 'other' as const, title: 'Result', narrative: 'Done', facts: [], files: [] }),
+    // Missing the array fields that SessionSummary requires.
+    summarize: () => ({ request: 'token=plain-secret-value' }) as never,
+  };
+  const memory = new MemoryService(store, malformedCompressor);
+  memory.startSession({ sessionId: 's8', projectId: 'malformed-summary', prompt: 'Fix token handling' });
+  await memory.recordToolEvent({ sessionId: 's8', projectId: 'malformed-summary', toolName: 'Edit', input: 'edit', output: 'changed' });
+  const summary = await memory.completeSession('s8');
+  assert.ok(Array.isArray(summary.investigated));
+  assert.ok(Array.isArray(summary.nextSteps));
+  assert.doesNotMatch(JSON.stringify(summary), /plain-secret-value/);
+  assert.deepEqual(store.getSession('s8')?.summary, summary);
+  store.close();
+});
