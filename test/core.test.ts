@@ -327,3 +327,26 @@ test('opening a database written by a newer build is refused', () => {
     assert.throws(() => new MemoryStore(database), /newer than this build supports/);
   });
 });
+
+test('tool names are redacted before they are stored', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'tool-name', projectId: 'tool-name-demo', prompt: 'Run tool' });
+  const saved = await memory.recordToolEvent({
+    sessionId: 'tool-name', projectId: 'tool-name-demo', toolName: 'Shell token=plain-secret-value', input: 'run', output: 'ok',
+  });
+  assert.ok(saved);
+  assert.doesNotMatch(saved.toolName, /plain-secret-value/);
+  store.close();
+});
+
+test('recordToolEvent rejects an occurredAt that is not an ISO-8601 timestamp', async () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({ sessionId: 'bad-time', projectId: 'time-demo', prompt: 'Run' });
+  await assert.rejects(
+    memory.recordToolEvent({ sessionId: 'bad-time', projectId: 'time-demo', toolName: 'Edit', input: 'x', output: 'y', occurredAt: 'yesterday' }),
+    /ISO-8601/,
+  );
+  store.close();
+});

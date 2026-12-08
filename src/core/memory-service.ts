@@ -64,6 +64,11 @@ export class MemoryService {
     const session = this.store.getSession(event.sessionId);
     if (!session) throw new Error(`Unknown session: ${event.sessionId}. Start the session before recording tool events.`);
     if (session.projectId !== event.projectId) throw new Error('Tool event projectId does not match its session');
+    const occurredAt = event.occurredAt ?? new Date().toISOString();
+    const isoPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+    if (!isoPattern.test(occurredAt) || Number.isNaN(Date.parse(occurredAt))) {
+      throw new Error('occurredAt must be an ISO-8601 timestamp');
+    }
 
     const sanitized: ToolEventInput = {
       ...event,
@@ -98,11 +103,11 @@ export class MemoryService {
     return this.store.addObservation({
       sessionId: event.sessionId,
       projectId: event.projectId,
-      toolName: event.toolName,
+      toolName: redactSensitiveText(event.toolName).slice(0, 200),
       draft,
       rawTokens: sizes.rawTokens,
       tokens: sizes.tokens,
-      createdAt: event.occurredAt ?? new Date().toISOString(),
+      createdAt: occurredAt,
       ...(embedding ? { embedding } : {}),
     });
   }
