@@ -1,6 +1,6 @@
 # Integration contract
 
-This repository is the standalone Agent Memory Kit. It is developed independently and can be installed by any TypeScript project. Agentic SDLC Kit consumes selected parts of it through an explicit boundary. This document defines both modes, the boundary, and the versioning rules. Read `PROTOTYPE_AUDIT.md` first: several baseline defects (F1–F4) block production use.
+This repository is the standalone Agent Memory Kit. It is developed independently and can be installed by any TypeScript project. Agentic SDLC Kit consumes selected parts of it through an explicit boundary. This document defines both modes, the boundary, and the versioning rules. Read `PROTOTYPE_AUDIT.md` first. F1–F4 are fixed in this source for the scope each finding describes. Authentication is not implemented, so a shared database still needs an access boundary outside this package.
 
 ## 1. Standalone mode
 
@@ -10,7 +10,7 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
 
   ```bash
   npm ci && npm run build && npm pack
-  npm install /absolute/path/to/agent-memory-kit-0.1.0.tgz
+  npm install /absolute/path/to/shubhamtaywade82-agent-memory-kit-0.1.0.tgz
   ```
 
 - **Entry points.**
@@ -21,8 +21,8 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
 - **Storage.** One SQLite file. `AGENT_MEMORY_DB` sets its path. The default is `.agent-memory/memory.db` relative to the working directory.
 - **Configuration.** Environment variables, optionally from a `.env` file in the working directory. See `.env.example`. LLM compression and embeddings are off by default.
 - **Limits in standalone use.**
-  - Do not store sensitive prompts. Session prompts are not redacted (F1).
-  - Do not share one database across trust domains. Project scope is not authentication (F4).
+  - Session prompts are redacted before storage (F1). Rows written before that fix are not, so delete such a database before you use it with sensitive prompts.
+  - Do not share one database across trust domains. Project scope is not authentication. The MCP server pins its project scope to its configuration (F4).
   - Back up the database file directly. The package has no backup or delete command (F7).
 - **Versioning.** Version `0.x`. Breaking changes to exported types may land in any minor release. Pin the tarball version in consuming projects.
 
@@ -46,7 +46,7 @@ Ported modules keep a provenance header naming this repository and the upstream 
 
 | Module | Disposition |
 | --- | --- |
-| `src/core/redaction.ts` | Port, after F1 and F2 are fixed in the port |
+| `src/core/redaction.ts` | Port, with its F2 and linear-time test cases |
 | `src/core/token-estimator.ts` | Port |
 | `toFtsQuery` in `src/core/memory-service.ts` | Port |
 | `rrf` in `src/core/memory-service.ts` | Port |

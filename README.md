@@ -38,7 +38,7 @@ There are no mandatory runtime npm dependencies. TypeScript and Node type defini
 To install the built package from the generated npm tarball in another project:
 
 ```bash
-npm install /absolute/path/to/agent-memory-kit-0.1.0.tgz
+npm install /absolute/path/to/shubhamtaywade82-agent-memory-kit-0.1.0.tgz
 npx agent-memory install claude-code --project .
 ```
 
@@ -179,7 +179,7 @@ After building this directory, install it from a local path in Nexum or another 
 npm install /absolute/path/to/agent-memory-kit
 ```
 
-The package exports the SDK from `agent-memory-kit` and installs the `agent-memory` CLI binary. For repeatable development across several local repositories, you can also publish the package to your private npm registry once its API is stable.
+The package `@shubhamtaywade82/agent-memory-kit` exports the SDK and installs the `agent-memory` CLI binary. For repeatable development across several local repositories, you can also publish the package to your private npm registry once its API is stable.
 
 ## Use it from TypeScript (Nexum or another runtime)
 
@@ -187,7 +187,7 @@ The package exports the SDK from `agent-memory-kit` and installs the `agent-memo
 import {
   AgentLifecycleAdapter,
   createMemoryFromEnv,
-} from 'agent-memory-kit';
+} from '@shubhamtaywade82/agent-memory-kit';
 
 const memory = createMemoryFromEnv();
 const lifecycle = new AgentLifecycleAdapter(memory);

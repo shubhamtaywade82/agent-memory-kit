@@ -204,6 +204,15 @@ export class MemoryStore implements MemoryRepository {
     return rows.map(mapObservation);
   }
 
+  sessionObservations(projectId: string, sessionId: string, limit = 200): Observation[] {
+    // Uses observations_session_idx (session_id, id). The inner query keeps the newest rows; the outer query returns them oldest first.
+    const rows = this.db.prepare(`SELECT * FROM (
+        SELECT * FROM observations WHERE project_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?
+      ) ORDER BY id ASC`)
+      .all(projectId, sessionId, Math.max(1, Math.floor(limit))) as unknown as ObservationRow[];
+    return rows.map(mapObservation);
+  }
+
   lastSummary(projectId: string): Session | null {
     const row = this.db.prepare(`SELECT * FROM sessions
       WHERE project_id = ? AND summary_json IS NOT NULL

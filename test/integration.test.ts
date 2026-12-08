@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { MemoryStore } from '../src/storage/sqlite-store.js';
+import { MemoryService } from '../src/core/memory-service.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const cli = resolve(root, 'dist/src/cli.js');
@@ -54,6 +56,47 @@ test('MCP stdio server advertises progressive memory retrieval tools', () => {
     assert.ok(tools.includes('mem_index'));
     assert.ok(tools.includes('mem_search'));
     assert.ok(tools.includes('mem_get'));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+type McpResponse = { id: number; result: { content: Array<{ text: string }>; isError?: boolean } };
+
+function callMcp(database: string, pinnedProject: string, calls: Array<{ id: number; name: string; arguments: Record<string, unknown> }>): Map<number, McpResponse> {
+  const response = spawnSync(process.execPath, [mcp], {
+    encoding: 'utf8',
+    input: `${calls.map((call) => JSON.stringify({ jsonrpc: '2.0', id: call.id, method: 'tools/call', params: { name: call.name, arguments: call.arguments } })).join('\n')}\n`,
+    env: { ...process.env, AGENT_MEMORY_DB: database, AGENT_MEMORY_PROJECT_ID: pinnedProject },
+  });
+  assert.equal(response.status, 0, response.stderr);
+  return new Map(response.stdout.trim().split('\n').map((line) => {
+    const message = JSON.parse(line) as McpResponse;
+    return [message.id, message] as const;
+  }));
+}
+
+test('MCP rejects a projectId outside the server project scope', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-memory-scope-'));
+  const database = join(directory, 'memory.db');
+  try {
+    const store = new MemoryStore(database);
+    const seed = new MemoryService(store);
+    seed.startSession({ sessionId: 'p1-session', projectId: 'p1', prompt: 'Rotate billing keys' });
+    await seed.recordToolEvent({ sessionId: 'p1-session', projectId: 'p1', toolName: 'Edit', input: 'Updated invoice tax rate', output: 'Changed invoice tax calculation' });
+    store.close();
+
+    const responses = callMcp(database, 'other-project', [
+      { id: 1, name: 'mem_index', arguments: { projectId: 'p1' } },
+      { id: 2, name: 'mem_index', arguments: {} },
+    ]);
+    const rejected = responses.get(1)?.result;
+    assert.equal(rejected?.isError, true, 'a foreign projectId must be rejected');
+    assert.match(rejected?.content[0]?.text ?? '', /project scope/);
+
+    const scoped = JSON.parse(responses.get(2)?.result.content[0]?.text ?? 'null') as { projectId: string; observations: unknown[] };
+    assert.equal(scoped.projectId, 'other-project');
+    assert.equal(scoped.observations.length, 0);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

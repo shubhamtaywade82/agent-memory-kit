@@ -43,7 +43,20 @@ export class MemoryService {
   ) {}
 
   startSession(input: SessionInput): void {
-    this.store.startSession(input);
+    // The prompt is user-entered text and may contain credentials, so it is redacted before persistence.
+    this.store.startSession({ ...input, prompt: redactSensitiveText(input.prompt) });
+  }
+
+  /** Summaries come from the compressor (an external boundary when it is a provider), so they are sanitized like observations. */
+  private sanitizeSummary(summary: SessionSummary): SessionSummary {
+    const clean = (text: string): string => redactSensitiveText(text);
+    return {
+      request: clean(summary.request),
+      investigated: summary.investigated.map(clean),
+      learned: summary.learned.map(clean),
+      completed: summary.completed.map(clean),
+      nextSteps: summary.nextSteps.map(clean),
+    };
   }
 
   async recordToolEvent(event: ToolEventInput): Promise<Observation | null> {
@@ -97,11 +110,12 @@ export class MemoryService {
   async completeSession(sessionId: string): Promise<SessionSummary> {
     const session = this.store.getSession(sessionId);
     if (!session) throw new Error(`Unknown session: ${sessionId}`);
-    const observations = this.store.recentObservations(session.projectId, 200)
-      .filter((observation) => observation.sessionId === sessionId).reverse();
+    // Scoped to the session itself. A project-wide window would drop this session's rows once newer sessions fill it.
+    const observations = this.store.sessionObservations(session.projectId, sessionId, 200);
+    // Sanitization sits inside the try so malformed provider output falls back to the deterministic summary.
     let summary: SessionSummary;
-    try { summary = await this.compressor.summarize({ prompt: session.prompt, observations }); }
-    catch { summary = this.fallback.summarize({ prompt: session.prompt, observations }); }
+    try { summary = this.sanitizeSummary(await this.compressor.summarize({ prompt: session.prompt, observations })); }
+    catch { summary = this.sanitizeSummary(this.fallback.summarize({ prompt: session.prompt, observations })); }
     this.store.saveSummary(sessionId, summary);
     return summary;
   }

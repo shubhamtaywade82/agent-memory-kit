@@ -2,11 +2,9 @@
 
 ## Status
 
-Agent Memory Kit `0.1.0` is a prototype. It has no support commitment and no security release process. Do not use it with sensitive prompts or with a database shared across trust domains until the defects listed in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md) §5 are fixed. In particular:
+Agent Memory Kit `0.1.0` is a prototype. It has no support commitment and no security release process. Do not use it with a database shared across trust domains. Authentication is not implemented, so any process that can open the database file has full access. Defects F5–F20 in [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md) §5 remain open.
 
-- **F1:** session prompts are stored, summarised and re-injected without redaction.
-- **F2:** redaction misses several credential formats.
-- **F4:** project scoping at the MCP boundary is set by the caller, not by authentication.
+F1, F2, F3 and F4 are fixed in the source. F4 limits which project an MCP caller can select. It is not authentication. A database written before the F1 fix still holds unredacted session prompts and summaries. Delete that database, or wait for a migration, before you use it with sensitive prompts.
 
 ## Reporting a vulnerability
 
@@ -24,13 +22,13 @@ Reports are acknowledged on a best-effort basis. There is no response-time commi
 
 | Data | Stored | Redacted before storage |
 | --- | --- | --- |
-| Tool-event observations (title, narrative, facts, file paths) | Yes, in a local SQLite file | Yes, for the supported credential formats; see F2 for gaps |
+| Tool-event observations (title, narrative, facts, file paths) | Yes, in a local SQLite file | Yes, for the supported credential formats. Redaction is pattern-based and is not a guarantee |
 | Tool name | Yes | No (F12) |
-| Session prompt | Yes, and it is re-injected at the next session start | **No (F1)** |
-| Session summary | Yes | Inherits F1 through the request field |
+| Session prompt | Yes, and it is re-injected at the next session start | Yes. Rows written before the F1 fix are not redacted |
+| Session summary | Yes | Yes. Rows written before the F1 fix are not redacted |
 | Raw tool input and output | No. Only truncated, redacted, compressed observations are stored | Yes |
 
-No network request is made by default. The optional LLM compressor and the optional Ollama embedder send data to the endpoints configured in the environment. Those endpoints are not restricted to localhost. The optional LLM summariser sends the raw session prompt (F1).
+No network request is made by default. The optional LLM compressor and the optional Ollama embedder send data to the endpoints configured in the environment. Those endpoints are not restricted to localhost. The optional LLM summariser receives the session prompt as stored, so it sees redacted text for rows written after the F1 fix.
 
 ## Scope of the security model
 

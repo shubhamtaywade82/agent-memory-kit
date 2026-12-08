@@ -1,5 +1,5 @@
 {
-  "name": "agent-memory-kit",
+  "name": "@shubhamtaywade82/agent-memory-kit",
   "version": "0.1.0",
   "description": "Local-first persistent memory for AI agents with compact observations and progressive retrieval.",
   "license": "MIT",

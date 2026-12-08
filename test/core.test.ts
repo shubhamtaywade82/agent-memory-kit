@@ -20,6 +20,50 @@ test('redaction removes common credentials and private blocks', () => {
   assert.equal(removePrivateBlocks('before <private>secret</private> after'), 'before  after');
 });
 
+test('redaction covers AWS, Google, JWT and URL-embedded credentials', () => {
+  const awsAccessKeyId = 'AKIAIOSFODNN7EXAMPLE';
+  const awsStsKeyId = 'ASIA1234567890ABCDEF';
+  const googleApiKey = `AIza${'B'.repeat(35)}`;
+  // Built at runtime so the source holds no JWT-shaped literal for secret scanners to flag.
+  const jwt = [
+    Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
+    Buffer.from(JSON.stringify({ sub: 'fixture-user' })).toString('base64url'),
+    's'.repeat(43),
+  ].join('.');
+  const input = [
+    `aws ${awsAccessKeyId}`,
+    `sts ${awsStsKeyId}`,
+    `maps ${googleApiKey}`,
+    `session ${jwt}`,
+    'clone https://deploy:s3cr3t-pass@git.example.com/org/repo.git',
+    'db postgres://app_user:hunter2@db.internal:5432/nexum',
+  ].join('\n');
+  const redacted = redactSensitiveText(input);
+  for (const secret of [awsAccessKeyId, awsStsKeyId, googleApiKey, jwt, 's3cr3t-pass', 'hunter2', 'app_user', 'deploy:']) {
+    assert.ok(!redacted.includes(secret), `leaked: ${secret}`);
+  }
+  assert.match(redacted, /https:\/\/\[REDACTED\]@git\.example\.com\/org\/repo\.git/);
+  assert.match(redacted, /postgres:\/\/\[REDACTED\]@db\.internal:5432\/nexum/);
+});
+
+test('redaction leaves ordinary text and credential-free URLs unchanged', () => {
+  const benign = 'The deployment finished in 42 seconds. See https://example.com/docs/index.html for details.';
+  assert.equal(redactSensitiveText(benign), benign);
+});
+
+test('redaction replaces token-shaped values without leaking match offsets', () => {
+  const token = `ghp_${'a'.repeat(36)}`;
+  assert.equal(redactSensitiveText(`commit message mentions ${token} today`), 'commit message mentions [REDACTED] today');
+});
+
+test('redaction stays linear on long punctuation-heavy input', () => {
+  // Tool output is redacted on every hook call; a quadratic scan here blocks the event loop.
+  const hostileInput = 'a.'.repeat(100_000);
+  const started = performance.now();
+  redactSensitiveText(hostileInput);
+  assert.ok(performance.now() - started < 1_000, 'redaction exceeded its 1s budget on 200 KB of input');
+});
+
 test('memory persists observations and retrieves them through FTS5', async () => {
   const store = new MemoryStore(':memory:');
   const memory = new MemoryService(store, new RuleBasedCompressor());
@@ -134,5 +178,86 @@ test('compressor output is sanitized again before persistence', async () => {
   assert.ok(saved);
   const serialized = JSON.stringify(memory.getObservations([saved.id], 'sanitize-output'));
   assert.doesNotMatch(serialized, /plain-secret-value|hidden/);
+  store.close();
+});
+
+test('session prompts are redacted before they are persisted', () => {
+  const store = new MemoryStore(':memory:');
+  const memory = new MemoryService(store);
+  memory.startSession({
+    sessionId: 'prompt-secret', projectId: 'prompt-demo',
+    prompt: 'Rotate OPENAI_API_KEY=sk-test-12345678901234567890 for the billing job',
+  });
+  const stored = store.getSession('prompt-secret');
+  assert.ok(stored);
+  assert.doesNotMatch(stored.prompt, /sk-test-12345678901234567890/);
+  assert.match(stored.prompt, /OPENAI_API_KEY=\[REDACTED\] for the billing job/);
+  store.close();
+});
+
+test('session summaries are redacted before they are returned or persisted', async () => {
+  const store = new MemoryStore(':memory:');
+  const leakySummaryCompressor = {
+    compress: () => ({ type: 'other' as const, title: 'Result', narrative: 'Done', facts: [], files: [] }),
+    summarize: () => ({
+      request: 'Fix token=plain-secret-value handling',
+      investigated: ['https://deploy:hunter2@git.example.com/org/repo.git'],
+      learned: ['AWS key AKIAIOSFODNN7EXAMPLE was in the config'],
+      completed: ['Rotated sk-test-12345678901234567890'],
+      nextSteps: [],
+    }),
+  };
+  const memory = new MemoryService(store, leakySummaryCompressor);
+  memory.startSession({ sessionId: 's7', projectId: 'summary-redaction', prompt: 'Fix token handling' });
+  await memory.recordToolEvent({ sessionId: 's7', projectId: 'summary-redaction', toolName: 'Edit', input: 'edit', output: 'changed' });
+  const returned = await memory.completeSession('s7');
+  const persisted = store.getSession('s7')?.summary;
+  const forbidden = /plain-secret-value|hunter2|AKIAIOSFODNN7EXAMPLE|sk-test-12345678901234567890/;
+  assert.doesNotMatch(JSON.stringify(returned), forbidden);
+  assert.doesNotMatch(JSON.stringify(persisted), forbidden);
+  assert.doesNotMatch(JSON.stringify(memory.getIndex('summary-redaction').summary), forbidden);
+  assert.match(JSON.stringify(persisted), /REDACTED/);
+  store.close();
+});
+
+test('malformed summarizer output falls back to the deterministic summary', async () => {
+  const store = new MemoryStore(':memory:');
+  const malformedCompressor = {
+    compress: () => ({ type: 'other' as const, title: 'Result', narrative: 'Done', facts: [], files: [] }),
+    // Missing the array fields that SessionSummary requires.
+    summarize: () => ({ request: 'token=plain-secret-value' }) as never,
+  };
+  const memory = new MemoryService(store, malformedCompressor);
+  memory.startSession({ sessionId: 's8', projectId: 'malformed-summary', prompt: 'Fix token handling' });
+  await memory.recordToolEvent({ sessionId: 's8', projectId: 'malformed-summary', toolName: 'Edit', input: 'edit', output: 'changed' });
+  const summary = await memory.completeSession('s8');
+  assert.ok(Array.isArray(summary.investigated));
+  assert.ok(Array.isArray(summary.nextSteps));
+  assert.doesNotMatch(JSON.stringify(summary), /plain-secret-value/);
+  assert.deepEqual(store.getSession('s8')?.summary, summary);
+  store.close();
+});
+
+class ObservationRecordingCompressor extends RuleBasedCompressor {
+  readonly summarizedSessionIds: string[][] = [];
+
+  override summarize(input: Parameters<RuleBasedCompressor['summarize']>[0]) {
+    this.summarizedSessionIds.push(input.observations.map((observation) => observation.sessionId));
+    return super.summarize(input);
+  }
+}
+
+test('session summary is built from its own observations even after 200 newer project observations', async () => {
+  const store = new MemoryStore(':memory:');
+  const compressor = new ObservationRecordingCompressor();
+  const memory = new MemoryService(store, compressor);
+  memory.startSession({ sessionId: 'early', projectId: 'window-demo', prompt: 'Fix billing rounding' });
+  await memory.recordToolEvent({ sessionId: 'early', projectId: 'window-demo', toolName: 'Edit', input: 'Rounded invoice totals', output: 'Changed billing rounding to half-even' });
+  memory.startSession({ sessionId: 'busy', projectId: 'window-demo', prompt: 'Unrelated batch work' });
+  for (let i = 0; i < 201; i++) {
+    await memory.recordToolEvent({ sessionId: 'busy', projectId: 'window-demo', toolName: 'Edit', input: `batch ${i}`, output: `processed batch ${i}` });
+  }
+  await memory.completeSession('early');
+  assert.deepEqual(compressor.summarizedSessionIds, [['early']]);
   store.close();
 });
