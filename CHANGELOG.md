@@ -19,6 +19,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- The default project is the git checkout root, not the working directory (AMK-007). A session started from a subdirectory of a checkout now joins the project of the root. Outside a checkout the project is still the directory. Users who ran from a subdirectory will see new session IDs under a different project. To keep the old project, set `AGENT_MEMORY_PROJECT_ID` to the subdirectory path that was used before.
 - MCP results for `mem_index`, `mem_search`, `mem_get` and `mem_session_end`, and the observation from `mem_record`, are now wrapped in a `<memory-evidence trust="untrusted">` block. The JSON sits between the label and the closing tag. Clients that parsed these results as bare JSON must update.
 - The Claude Code SessionStart context uses the same evidence helper, `src/core/evidence.ts`. Its output is unchanged.
 - `install` takes a host argument. `install` with no target or an unknown target exits 1 and lists the supported hosts. `install claude-code` keeps its behaviour and now also writes `.mcp.json`.

@@ -3,9 +3,10 @@ import { createInterface } from 'node:readline';
 import { createMemoryFromEnv } from '../factory.js';
 import { safeStringify } from '../core/redaction.js';
 import { wrapEvidence } from '../core/evidence.js';
+import { resolveProjectRoot } from '../core/project-identity.js';
 
 const memory = createMemoryFromEnv();
-const defaultProjectId = process.env.AGENT_MEMORY_PROJECT_ID ?? process.cwd();
+const defaultProjectId = process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(process.cwd());
 // Set to "true" to expose retrieval only. The write tools are then neither listed nor callable.
 const readOnly = process.env.AGENT_MEMORY_MCP_READ_ONLY === 'true';
 const serverInfo = { name: 'agent-memory-kit', version: '0.1.0' };

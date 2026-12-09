@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { resolveProjectRoot } from './core/project-identity.js';
 import { safeStringify } from './core/redaction.js';
 import { HOST_IDS, HOSTS, isHostId } from './integrations/registry.js';
 import {
@@ -107,7 +108,7 @@ async function main(): Promise<void> {
   // Loaded lazily: importing the factory opens node:sqlite, which install and help never need.
   const { createMemoryFromEnv } = await import('./factory.js');
   const memory = createMemoryFromEnv();
-  const projectId = options.project ?? process.env.AGENT_MEMORY_PROJECT_ID ?? process.cwd();
+  const projectId = options.project ?? process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(process.cwd());
   try {
     switch (command) {
       case 'init':
