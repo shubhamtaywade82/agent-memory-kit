@@ -19,6 +19,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - Cursor capture (HOST-004). `install cursor` also writes `.cursor/hooks.json`, with the kit's entries under `sessionStart`, `beforeSubmitPrompt`, `postToolUse`, `postToolUseFailure` and `sessionEnd`. Each entry runs `cursor-hook.js`. The first prompt creates the session and names it, and later prompts are not stored. Each completed tool call is recorded, and each failed call is recorded with its error. `sessionEnd` writes the summary. A tool call that arrives before any prompt creates the session with the fallback name `Cursor session`. The hook always exits 0 and answers on stdout, so a memory failure cannot block the agent. The hook contract comes from a Grok Build page, not from Cursor's documentation, so every Cursor field is unverified, and nothing has run inside Cursor yet. `.cursor/hooks.json` is not gitignored, because a team may share hooks through it.
 
+- A shared host conformance suite (`test/host-conformance.test.ts`, HOST-008). Every capture host is checked against the same rules: complete capability flags, no `verified` without an evidence reference, and no event the host declares unsupported. Its sample payloads cover Cursor, Antigravity and OpenCode. Claude Code is not in the table yet, because its hook does not use the lifecycle contract.
+- `docs/adding-a-host.md` (HOST-007): the steps to add a host, the generic MCP configuration template, and the verification rule.
+- Continuous integration runs the suite on Ubuntu, macOS and Windows, on Node 22.16 and 24 (HOST-010). Windows and macOS have not been run in this repository before this change, so their first results are the first evidence for them.
+
 ### Changed
 
 - `integrations uninstall cursor` removes the kit's hook entries from `.cursor/hooks.json` as well as the MCP entry. The file is deleted when only its `version` remains. Other hooks in the file are kept.
