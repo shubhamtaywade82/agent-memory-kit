@@ -287,9 +287,15 @@ export class MemoryStore implements MemoryRepository {
       ensureOwnerOnlyFile(databasePath);
     }
     this.db = new DatabaseSync(databasePath);
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-    if (databasePath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
-    this.migrate();
+    try {
+      this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+      if (databasePath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
+      this.migrate();
+    } catch (error) {
+      // A refused or unreadable database must not keep its handle open. Windows will not delete a file that is still open.
+      this.db.close();
+      throw error;
+    }
   }
 
   /**

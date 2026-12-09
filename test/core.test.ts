@@ -432,6 +432,29 @@ test('opening a database written by a newer build is refused', () => {
   });
 });
 
+test('a store that refuses a newer database closes its handle before it throws', () => {
+  // Windows refuses to delete a file that an open handle holds, so a leaked handle fails the cleanup of this test there.
+  // POSIX does not show the leak, so this test counts the close calls on the connection class.
+  withDatabase((database) => {
+    new MemoryStore(database).close();
+    const raw = new DatabaseSync(database);
+    raw.exec('PRAGMA user_version = 99');
+    raw.close();
+    const original = DatabaseSync.prototype.close;
+    let closes = 0;
+    DatabaseSync.prototype.close = function countedClose(this: DatabaseSync) {
+      closes += 1;
+      return original.call(this);
+    };
+    try {
+      assert.throws(() => new MemoryStore(database), /newer than this build supports/);
+    } finally {
+      DatabaseSync.prototype.close = original;
+    }
+    assert.equal(closes, 1);
+  });
+});
+
 test('tool names are redacted before they are stored', async () => {
   const store = new MemoryStore(':memory:');
   const memory = new MemoryService(store);
