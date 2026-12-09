@@ -48,6 +48,6 @@ No network request is made by default. The optional LLM compressor and the optio
 
 ## Supply chain
 
-- The package has no runtime dependencies.
-- Development dependencies are `typescript`, `@types/node` and `@modelcontextprotocol/sdk` (pinned to 1.32.2). The SDK is the reference client for the MCP conformance tests. It brings about 95 packages into `node_modules` for development only. None ships with the package. All are pinned in `package-lock.json`.
+- The only runtime dependency is `@modelcontextprotocol/sdk`, pinned to 1.32.2. The MCP server runs on it. It brings 95 packages into a runtime install, including Express and Hono. The server imports only the SDK's core server and stdio entry points, so the Express and Hono transports are installed but not used.
+- Development dependencies are `typescript` and `@types/node`. All dependencies are pinned in `package-lock.json`.
 - CI pins its actions by full commit SHA and runs `npm ci` against the lockfile.

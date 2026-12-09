@@ -117,7 +117,7 @@ The 14 tests do not exercise F1–F4, F6–F11, the MCP tool-call paths, the CLI
 
 ## 7. Dependencies and supply chain
 
-- **Runtime dependencies:** none.
+- **Runtime dependencies:** none at the time of this audit. The MCP SDK later became the first runtime dependency (see `CHANGELOG.md`, Unreleased).
 - **Development dependencies:** `typescript` `^5.8.3` (locked 5.9.3); `@types/node` `^24.0.0` (locked 24.19.4); `undici-types` 7.24.6 (transitive, dev only).
 - **Lockfile:** `package-lock.json` was generated in the baseline commit, because the archive had none.
 - **Engines:** `node >=22.16.0`.
