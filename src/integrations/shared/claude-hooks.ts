@@ -17,6 +17,20 @@ export function claudeHookScriptPath(): string {
   return fileURLToPath(new URL('../../adapters/claude-code-hook.js', import.meta.url));
 }
 
+/** The command every kit hook entry runs, exactly as the installer writes it. */
+export function claudeHookCommand(): string {
+  return `${JSON.stringify(process.execPath)} ${JSON.stringify(claudeHookScriptPath())}`;
+}
+
+/**
+ * Whether one hook entry runs `command`. It compares the command string, not the serialised entry: serialising the entry
+ * escapes the backslashes of a Windows path a second time, so a text search for the path never matches there.
+ */
+export function hookEntryRunsCommand(entry: unknown, command: string): boolean {
+  if (typeof entry !== 'object' || entry === null || !('hooks' in entry) || !Array.isArray(entry.hooks)) return false;
+  return entry.hooks.some((hook: unknown) => typeof hook === 'object' && hook !== null && 'command' in hook && hook.command === command);
+}
+
 export function claudeSettingsPath(root: string): string {
   return join(root, '.claude', 'settings.local.json');
 }
@@ -33,8 +47,7 @@ export function planClaudeCodeHooks(root: string): PlannedWrite {
   const path = claudeSettingsPath(root);
   const settings = readConfigObject(path);
   const existingHooks = objectAt(settings, 'hooks', path);
-  const hookPath = claudeHookScriptPath();
-  const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(hookPath)}`;
+  const command = claudeHookCommand();
   const hooks: JsonObject = { ...existingHooks };
   for (const name of CLAUDE_HOOK_EVENTS) {
     const existing = existingHooks[name];
@@ -89,11 +102,10 @@ export function claudeHookState(root: string): 'installed' | 'stale' | 'absent' 
   }
   const ownEntries = Object.values(hooks).flatMap((value) => (Array.isArray(value) ? value.filter(isOwnEntry) : []));
   if (ownEntries.length === 0) return 'absent';
-  // JSON.stringify escapes backslashes on Windows, so the needle is the escaped form of the path.
-  const needle = JSON.stringify(claudeHookScriptPath()).slice(1, -1);
+  const command = claudeHookCommand();
   const complete = CLAUDE_HOOK_EVENTS.every((event) => {
     const list = hooks[event];
-    return Array.isArray(list) && list.some((entry) => JSON.stringify(entry).includes(needle));
+    return Array.isArray(list) && list.some((entry) => hookEntryRunsCommand(entry, command));
   });
   return complete ? 'installed' : 'stale';
 }

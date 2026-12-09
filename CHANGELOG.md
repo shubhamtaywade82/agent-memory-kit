@@ -25,6 +25,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- `integrations status` reports a Claude Code hook as installed only when its command matches this checkout's command exactly. A hook that runs another Node executable is now `stale`, and `install claude-code` repairs it. The check used to search the serialised entry for the script path, which cannot match a Windows path, so every Claude Code hook there was reported `stale`.
+- A store that refuses a database written by a newer build closes its handle before it throws. The open handle used to stay alive, and Windows reports the file as locked.
 - `integrations uninstall cursor` removes the kit's hook entries from `.cursor/hooks.json` as well as the MCP entry. The file is deleted when only its `version` remains. Other hooks in the file are kept.
 - The MCP server runs on the official `@modelcontextprotocol/sdk`, pinned to 1.32.2. It is the package's first runtime dependency and brings 95 packages into a runtime install, including Express and Hono, which the server does not import. The package no longer has zero runtime dependencies. The server uses the SDK's low-level `Server` and `StdioServerTransport`, not `McpServer`. `McpServer` requires zod-typed tool schemas, which would replace the JSON Schemas and validation messages that clients and tests depend on.
 - Tool names, input schemas, bounds, error texts and the evidence envelope are unchanged. Version negotiation is unchanged: `2025-06-18` and `2025-03-26` are echoed, and a missing or unsupported version gets `2025-06-18`. The SDK's own list, which includes `2025-11-25`, is not used, because this server has tested only the two versions above.
