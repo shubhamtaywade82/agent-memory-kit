@@ -19,6 +19,18 @@ function project(): { root: string; cleanup: () => void } {
   return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
 
+/**
+ * Rewrites every hook command in a settings file. The commands are edited after parsing, because the raw file holds
+ * escaped Windows paths, and a text search for a forward-slash path never matches there.
+ */
+function rewriteHookCommands(file: string, rewrite: (command: string) => string): void {
+  const doc = JSON.parse(readFileSync(file, 'utf8')) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+  for (const entries of Object.values(doc.hooks)) {
+    for (const entry of entries) for (const hook of entry.hooks) hook.command = rewrite(hook.command);
+  }
+  writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+}
+
 /** Every regular file under the root, keyed by its path relative to the root. */
 function snapshot(root: string): Record<string, string> {
   const files: Record<string, string> = {};
@@ -117,7 +129,7 @@ test('a stale hook makes the host stale even when its MCP entry is current', () 
   try {
     installHost('claude-code', p.root);
     const file = join(p.root, '.claude', 'settings.local.json');
-    writeFileSync(file, readFileSync(file, 'utf8').replace(/dist\/src\/adapters\/claude-code-hook\.js/g, 'old/dist/src/adapters/claude-code-hook.js'));
+    rewriteHookCommands(file, (command) => command.replace('adapters', 'old-checkout/adapters'));
     const status = hostStatus('claude-code', p.root);
     assert.equal(status.state, 'stale');
     assert.equal(status.config, 'installed');

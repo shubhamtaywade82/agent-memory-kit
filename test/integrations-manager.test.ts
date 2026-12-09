@@ -11,6 +11,18 @@ import { doctor, hostStatus, installDetectedHosts, listHosts, uninstallHost } fr
 // HOST-002: the integration manager. Every test runs against a real temporary project; nothing is mocked.
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
+/**
+ * Rewrites every hook command in a settings file. The commands are edited after parsing, because the raw file holds
+ * escaped Windows paths, and a text search for a forward-slash path never matches there.
+ */
+function rewriteHookCommands(file: string, rewrite: (command: string) => string): void {
+  const doc = JSON.parse(readFileSync(file, 'utf8')) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+  for (const entries of Object.values(doc.hooks)) {
+    for (const entry of entries) for (const hook of entry.hooks) hook.command = rewrite(hook.command);
+  }
+  writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+}
+
 function project(): { root: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), 'amk-manager-'));
   return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
@@ -118,7 +130,7 @@ test('reinstalling replaces a stale hook entry in place instead of appending a s
     installHost('claude-code', p.root);
     const file = join(p.root, '.claude', 'settings.local.json');
     // Simulate a moved checkout: the hook path now points under an older directory.
-    writeFileSync(file, readFileSync(file, 'utf8').replace(/adapters\/claude-code-hook\.js/g, 'old-checkout/adapters/claude-code-hook.js'));
+    rewriteHookCommands(file, (command) => command.replace('adapters', 'old-checkout/adapters'));
     assert.equal(hostStatus('claude-code', p.root).hooks, 'stale');
 
     installHost('claude-code', p.root);

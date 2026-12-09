@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { cursorConfiguration } from '../src/integrations/cursor.js';
 import { configurationFor } from '../src/integrations/configurations.js';
 import {
-  CURSOR_HOOKS_RELATIVE_PATH, cursorHookCommand, cursorHookState, planCursorHooks,
+  CURSOR_HOOKS_RELATIVE_PATH, cursorHookCommand, cursorHookState, cursorHooksPath, planCursorHooks,
 } from '../src/integrations/shared/cursor-hooks.js';
 
 // Cursor installer. `.cursor/hooks.json` is shared with the user and sometimes with a team, so the kit may only change
@@ -135,7 +135,7 @@ test('uninstall removes only the kit entries, and deletes the file when nothing 
     });
     const kept = planCursorHooks(root).doc;
     writeHooks(root, kept);
-    const writes = cursorConfiguration.uninstall(root).filter((write) => write.path.endsWith(CURSOR_HOOKS_RELATIVE_PATH));
+    const writes = cursorConfiguration.uninstall(root).filter((write) => write.path === cursorHooksPath(root));
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0]?.doc, {
       version: 1,
@@ -144,7 +144,7 @@ test('uninstall removes only the kit entries, and deletes the file when nothing 
 
     writeHooks(root, { version: 1 });
     writeHooks(root, planCursorHooks(root).doc);
-    const alone = cursorConfiguration.uninstall(root).filter((write) => write.path.endsWith(CURSOR_HOOKS_RELATIVE_PATH));
+    const alone = cursorConfiguration.uninstall(root).filter((write) => write.path === cursorHooksPath(root));
     assert.equal(alone[0]?.doc, null, 'a file left with only its version is deleted');
   });
 });
