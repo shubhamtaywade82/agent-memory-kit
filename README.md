@@ -117,7 +117,7 @@ Manage the integrations with `agent-memory integrations`:
 | `integrations install --all-detected` | Installs each host whose signal exists in the project (for example `.cursor/`). Opt-in: nothing is installed without the flag. |
 | `integrations uninstall <host>` | Removes only the kit's own entries: the `agent-memory` MCP entry, the kit's hook entries (identified by their script, or for Antigravity by its `agent-memory` key), the OpenCode plugin file, and its gitignore line. Sibling servers, other hooks and settings are kept. Files left empty are deleted. The memory database and `.agent-memory/` are never touched. |
 
-Running `uninstall` twice is safe: the second run reports that the host is not configured. Reinstalling after a moved checkout replaces the stale hook entry in place rather than adding a second one.
+Running `uninstall` twice is safe: the second run reports that the host is not configured. Reinstalling after a moved checkout replaces the stale hook entry in place rather than adding a second one. To add another host, see [docs/adding-a-host.md](docs/adding-a-host.md).
 
 Verification status:
 
@@ -318,6 +318,7 @@ Not yet implemented: a background worker/queue, browser viewer, timeline tool, r
 
 - [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md): baseline audit, verified behaviour and open defects. Read it before using the kit with sensitive prompts.
 - [docs/architecture.md](docs/architecture.md): design goals, data model, capture and search paths.
+- [docs/adding-a-host.md](docs/adding-a-host.md): how to add a host, the generic MCP template, and the conformance rules.
 - [docs/INTEGRATION.md](docs/INTEGRATION.md): standalone and Agentic SDLC Kit integration modes, and the dependency contract.
 - [SECURITY.md](SECURITY.md): security status, what is stored, and how to report a vulnerability.
 - [CONTRIBUTING.md](CONTRIBUTING.md): setup, test-first workflow, commit rules.
