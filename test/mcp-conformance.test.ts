@@ -6,8 +6,7 @@ import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-// The reference SDK client is a devDependency only. The server itself has no runtime dependencies.
-// Connecting succeeds only if the SDK accepts the protocol version the server negotiated.
+// The reference client comes from the same SDK the server runs on. Connecting succeeds only if the SDK accepts the protocol version the server negotiated.
 const server = resolve(import.meta.dirname, '../src/mcp/server.js');
 
 type ToolResult = { isError?: boolean; content: Array<{ type: string; text?: string }> };

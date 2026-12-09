@@ -57,8 +57,10 @@
     "start:hook": "node dist/src/adapters/claude-code-hook.js"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "^24.0.0",
     "typescript": "^5.8.3"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
   }
 }
