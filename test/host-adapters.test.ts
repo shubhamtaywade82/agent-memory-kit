@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configurationFor } from '../src/integrations/configurations.js';
-import { HOST_IDS } from '../src/integrations/registry.js';
+import { registryConfiguration } from '../src/integrations/host-configuration.js';
+import { HOSTS, HOST_IDS } from '../src/integrations/registry.js';
 import { GITIGNORE_BLOCK_END, GITIGNORE_BLOCK_START } from '../src/integrations/shared/json-config.js';
 import { serverSpec } from '../src/integrations/shared/server-spec.js';
 import { installHost } from '../src/integrations/shared/install.js';
@@ -208,7 +209,9 @@ test('a registry-backed host removes a config its uninstall empties as a null do
   const p = project();
   try {
     installHost('cursor', p.root);
-    assert.deepEqual(configurationFor('cursor').uninstall(p.root), [{ path: join(p.root, '.cursor', 'mcp.json'), doc: null }]);
+    // Cursor now has a dedicated configuration that also owns .cursor/hooks.json (see cursor-install.test.ts). This test
+    // checks the generic registry path, so it calls that path directly.
+    assert.deepEqual(registryConfiguration(HOSTS.cursor).uninstall(p.root), [{ path: join(p.root, '.cursor', 'mcp.json'), doc: null }]);
   } finally {
     p.cleanup();
   }
