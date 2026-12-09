@@ -17,7 +17,7 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
   - Library: the exports in `src/index.ts` (`MemoryService`, `MemoryStore`, compressors, embedding provider, `AgentLifecycleAdapter`, redaction helpers, `estimateTokens`).
   - CLI: `agent-memory` (`init`, `session-start`, `record`, `session-end`, `index`, `search`, `get`, `stats`, `mcp`, `install <claude-code|cursor|antigravity|opencode>`, `integrations list|status|doctor|install|uninstall`).
   - MCP: `agent-memory mcp` (stdio JSON-RPC; retrieval tools `mem_index`, `mem_search`, `mem_get`, `mem_stats`; write tools `mem_session_start`, `mem_record`, `mem_session_end`, disabled by `AGENT_MEMORY_MCP_READ_ONLY=true`).
-  - Host registration: `agent-memory install <host> --project <path>`. Claude Code also installs lifecycle hooks. Per-host file formats, verification status and limits are in the README section "Other hosts".
+  - Host registration: `agent-memory install <host> --project <path>`. Claude Code, Cursor, Antigravity and OpenCode also install capture hooks or a plugin. Per-host file formats, verification status and limits are in the README section "Other hosts".
 - **Storage.** One SQLite file. `AGENT_MEMORY_DB` sets its path. The default is `.agent-memory/memory.db` relative to the working directory.
 - **Configuration.** Environment variables, optionally from a `.env` file in the working directory. See `.env.example`. LLM compression and embeddings are off by default.
 - **Limits in standalone use.**
