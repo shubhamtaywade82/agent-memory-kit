@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { resolveProjectRoot } from './core/project-identity.js';
 import { safeStringify } from './core/redaction.js';
 import { HOST_IDS, HOSTS, isHostId } from './integrations/registry.js';
@@ -24,7 +26,7 @@ function parseArgs(args: string[]): { positional: string[]; options: Record<stri
 }
 
 function help(): void {
-  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n  MEMORY_LLM_ENABLED=true (explicit opt-in to observation compression via OpenAI-compatible endpoint)\n  MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1\n  MEMORY_LLM_MODEL=qwen3.5:9b\n  MEMORY_EMBEDDINGS_ENABLED=true (explicit opt-in to Ollama semantic search)\n  MEMORY_EMBEDDING_MODEL=nomic-embed-text\n`);
+  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  rekey-projects [--only PATH] [--apply]   (moves rows stored under a checkout subdirectory to the checkout root; dry run unless --apply)\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n  MEMORY_LLM_ENABLED=true (explicit opt-in to observation compression via OpenAI-compatible endpoint)\n  MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1\n  MEMORY_LLM_MODEL=qwen3.5:9b\n  MEMORY_EMBEDDINGS_ENABLED=true (explicit opt-in to Ollama semantic search)\n  MEMORY_EMBEDDING_MODEL=nomic-embed-text\n`);
 }
 
 function printInstallReport(report: InstallReport): void {
@@ -95,12 +97,60 @@ function runIntegrations(subcommand: string, target: string, options: Record<str
   }
 }
 
+/**
+ * `rekey-projects [--only PATH] [--apply]` (AMK-007 follow-up). Before the hook fix, a hook stored sessions under the
+ * directory the host reported. This moves those rows to their checkout root. It is a dry run unless `--apply` is given.
+ * `--apply` writes an owner-only backup next to the database, then rewrites the rows in one transaction.
+ */
+async function runRekeyProjects(options: Record<string, string>): Promise<void> {
+  if (options.only === 'true') throw new Error('--only needs a project path, as a dry run prints it.');
+  const only = options.only;
+  if (only !== undefined && !isAbsolute(only)) throw new Error(`--only needs an absolute project path. Got: ${only}`);
+  const apply = options.apply === 'true';
+  const { databasePathFromEnv } = await import('./factory.js');
+  const databasePath = databasePathFromEnv();
+  // Checked before the store opens, so a dry run never creates an empty database.
+  if (!existsSync(databasePath)) {
+    process.stdout.write(`No database at ${databasePath}. Nothing to move.\n`);
+    return;
+  }
+  const { MemoryStore } = await import('./storage/sqlite-store.js');
+  const { planProjectRekey } = await import('./storage/project-rekey.js');
+  const store = new MemoryStore(databasePath);
+  try {
+    const plan = planProjectRekey(store.projectRowCounts(), only === undefined ? {} : { only });
+    for (const item of plan.unchanged) process.stdout.write(`Left unchanged: ${item.projectId} (${item.reason})\n`);
+    if (plan.moves.length === 0) {
+      process.stdout.write(`No stored project sits below a checkout root in ${databasePath}. Nothing to move.\n`);
+      return;
+    }
+    const lines = plan.moves.map((move) => `  ${move.from}\n    -> ${move.to}  sessions ${move.sessions}, observations ${move.observations}\n`).join('');
+    if (!apply) {
+      process.stdout.write(`Rows that would move to their checkout root (dry run, nothing written):\n${lines}`);
+      process.stdout.write('Re-run with --apply to move them. A backup is written first. Use --only PATH to move one project.\n');
+      return;
+    }
+    const { ensureOwnerOnlyFile } = await import('./storage/file-modes.js');
+    const backupPath = `${databasePath}.before-rekey-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    // The backup is created owner-only before SQLite writes into it, so there is no window where a copy is world-readable.
+    ensureOwnerOnlyFile(backupPath);
+    store.backupTo(backupPath);
+    const totals = store.rekeyProjects(plan.moves);
+    process.stdout.write(`Moved rows to their checkout root:\n${lines}`);
+    process.stdout.write(`Rewrote ${totals.sessions} session(s), ${totals.observations} observation(s) and ${totals.summaryHistory} archived summary row(s).\n`);
+    process.stdout.write(`Backup: ${backupPath}\n`);
+  } finally {
+    store.close();
+  }
+}
+
 async function main(): Promise<void> {
   const { positional, options } = parseArgs(process.argv.slice(2));
   const command = positional[0] ?? 'help';
   if (command === 'help' || command === '--help' || command === '-h') return help();
   if (command === 'install') return runInstall(positional[1] ?? '', options);
   if (command === 'integrations') return runIntegrations(positional[1] ?? '', positional[2] ?? '', options);
+  if (command === 'rekey-projects') return runRekeyProjects(options);
   if (command === 'mcp') {
     await import('./mcp/server.js');
     return;

@@ -23,9 +23,14 @@ function loadDotEnv(): void {
   }
 }
 
-export function createMemoryFromEnv(): MemoryService {
+/** The database the CLI and the MCP server open, after the same .env loading as createMemoryFromEnv. */
+export function databasePathFromEnv(): string {
   loadDotEnv();
-  const databasePath = process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db';
+  return process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db';
+}
+
+export function createMemoryFromEnv(): MemoryService {
+  const databasePath = databasePathFromEnv();
   const store = new MemoryStore(databasePath);
   const localBaseUrl = process.env.OLLAMA_BASE_URL ?? 'http://127.0.0.1:11434';
   const useLlm = process.env.MEMORY_LLM_ENABLED === 'true';

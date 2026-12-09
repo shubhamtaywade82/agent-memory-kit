@@ -269,6 +269,26 @@ function mapObservation(row: ObservationRow): Observation {
   };
 }
 
+/** The rows one project owns across the tables a project move rewrites. */
+export interface ProjectRowCount {
+  readonly projectId: string;
+  readonly sessions: number;
+  readonly observations: number;
+}
+
+/** One project moved to another. Every row of `from` is rewritten to `to`. */
+export interface ProjectMoveSpec {
+  readonly from: string;
+  readonly to: string;
+}
+
+/** Rows rewritten by `rekeyProjects`. */
+export interface RekeyTotals {
+  readonly sessions: number;
+  readonly observations: number;
+  readonly summaryHistory: number;
+}
+
 export class MemoryStore implements MemoryRepository {
   private readonly db: DatabaseSync;
 
@@ -325,6 +345,61 @@ export class MemoryStore implements MemoryRepository {
   }
 
   close(): void { this.db.close(); }
+
+  /** Every project that owns a session, an observation or an archived summary, with its session and observation counts. */
+  projectRowCounts(): ProjectRowCount[] {
+    const rows = this.db.prepare(`SELECT p.project_id AS projectId,
+        (SELECT COUNT(*) FROM sessions s WHERE s.project_id = p.project_id) AS sessions,
+        (SELECT COUNT(*) FROM observations o WHERE o.project_id = p.project_id) AS observations
+      FROM (SELECT project_id FROM sessions UNION SELECT project_id FROM observations
+            UNION SELECT project_id FROM session_summary_history) AS p
+      ORDER BY p.project_id`).all() as unknown as Array<{ projectId: string; sessions: number | bigint; observations: number | bigint }>;
+    // Plain objects: node:sqlite rows have no prototype, which callers comparing or serialising them do not expect.
+    return rows.map((row) => ({ projectId: row.projectId, sessions: Number(row.sessions), observations: Number(row.observations) }));
+  }
+
+  /** Writes a consistent copy of the database to `path`. `VACUUM INTO` accepts an existing file only when it is empty. */
+  backupTo(path: string): void {
+    this.db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
+  }
+
+  /**
+   * Rewrites every session, observation and archived summary of each `from` project to its `to` project, in one
+   * transaction. A session ID is the primary key, so a session belongs to one project and cannot collide when it moves.
+   * Foreign keys are off for the rewrite, because observations reference sessions by (id, project_id). A foreign-key
+   * check runs before commit, so a rewrite that would leave an orphan is rolled back and nothing changes.
+   * The quarantine table keeps its project IDs: it is the record of what was refused, and where from.
+   */
+  rekeyProjects(moves: readonly ProjectMoveSpec[]): RekeyTotals {
+    const totals = { sessions: 0, observations: 0, summaryHistory: 0 };
+    if (moves.length === 0) return totals;
+    // PRAGMA foreign_keys does nothing inside a transaction, so it is switched off before BEGIN and restored after.
+    this.db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      const moveSessions = this.db.prepare('UPDATE sessions SET project_id = ? WHERE project_id = ?');
+      const moveObservations = this.db.prepare('UPDATE observations SET project_id = ? WHERE project_id = ?');
+      const moveHistory = this.db.prepare('UPDATE session_summary_history SET project_id = ? WHERE project_id = ?');
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const move of moves) {
+          totals.sessions += Number(moveSessions.run(move.to, move.from).changes);
+          totals.observations += Number(moveObservations.run(move.to, move.from).changes);
+          totals.summaryHistory += Number(moveHistory.run(move.to, move.from).changes);
+        }
+        const violations = this.db.prepare('PRAGMA foreign_key_check').all();
+        if (violations.length > 0) {
+          throw new Error(`Foreign-key check reports ${violations.length} violation(s) after the rewrite. Nothing was changed.`);
+        }
+        this.db.exec('COMMIT');
+      } catch (error) {
+        this.db.exec('ROLLBACK');
+        throw error;
+      }
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON');
+    }
+    return totals;
+  }
 
   startSession(input: SessionInput, now = new Date().toISOString()): Session {
     // Archive and upsert in one transaction: a reopen either keeps the previous summary in history or changes nothing.

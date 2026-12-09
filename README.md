@@ -73,7 +73,16 @@ node dist/src/cli.js get --ids 1
 node dist/src/cli.js stats
 ```
 
-By default, data is written to `.agent-memory/memory.db` in the current working directory. Project scoping defaults to the current working directory. Override with `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID`.
+By default, data is written to `.agent-memory/memory.db` in the current working directory. Project scoping defaults to the git checkout root that contains the working directory, or to the directory itself outside a checkout. Override with `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID`.
+
+Sessions recorded by a hook run from a subdirectory of a checkout, before the hook project fix, sit under that subdirectory and are refused when they resume. Move them to the checkout root. Run the dry run first, then apply it:
+
+```bash
+node dist/src/cli.js rekey-projects           # dry run: lists each move and writes nothing
+node dist/src/cli.js rekey-projects --apply   # writes an owner-only backup beside the database, then moves the rows
+```
+
+`--only PATH` restricts the move to one stored project. Explicit IDs such as `my-project` are never moved.
 
 ## Install Claude Code hooks
 
