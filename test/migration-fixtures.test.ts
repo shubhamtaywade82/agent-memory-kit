@@ -12,7 +12,7 @@ import { StoredRecordError } from '../src/storage/stored-values.js';
 // AMK-003. Each previous-version database is built from the SQL fixtures, not from the migration code under test.
 const FIXTURES = fileURLToPath(new URL('../../test/fixtures/', import.meta.url));
 const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
-const CURRENT_VERSION = 4;
+const CURRENT_VERSION = 5;
 
 // What the migration must quarantine from seed-v1.sql. Every previous version starts from the same seed rows.
 const EXPECTED_QUARANTINE = [

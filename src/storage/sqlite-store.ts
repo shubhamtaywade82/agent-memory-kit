@@ -20,7 +20,7 @@ interface ObservationRow {
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -204,11 +204,34 @@ function observationProblem(row: ObservationRow): string | null {
   return null;
 }
 
+/** A completed run that a reopen replaced. It is kept, so a reopen never discards a summary. */
+export interface SummaryHistoryEntry {
+  readonly prompt: string;
+  readonly summary: SessionSummary;
+  readonly endedAt: string | null;
+  readonly archivedAt: string;
+}
+
+// AMK-008: a reopened session's completed summary is archived here before the reopen clears the active one.
+function migrateToV5(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS session_summary_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    prompt TEXT,
+    summary_json TEXT NOT NULL,
+    ended_at TEXT,
+    archived_at TEXT NOT NULL
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS session_summary_history_by_session ON session_summary_history(project_id, session_id, id)');
+}
+
 const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 1, up: (db) => db.exec(SCHEMA_V1) },
   { version: 2, up: migrateToV2 },
   { version: 3, up: migrateToV3 },
   { version: 4, up: migrateToV4 },
+  { version: 5, up: migrateToV5 },
 ];
 
 function mapSession(row: SessionRow): Session {
@@ -298,14 +321,47 @@ export class MemoryStore implements MemoryRepository {
   close(): void { this.db.close(); }
 
   startSession(input: SessionInput, now = new Date().toISOString()): Session {
-    this.db.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt)
-      VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET ended_at = NULL, summary_json = NULL, prompt = excluded.prompt
-      WHERE sessions.project_id = excluded.project_id`)
-      .run(input.sessionId, input.projectId, input.cwd ?? null, input.agent ?? null, now, input.prompt);
+    // Archive and upsert in one transaction: a reopen either keeps the previous summary in history or changes nothing.
+    // The archive is scoped to the owning project, so a refused reopen from another project archives nothing.
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare(`INSERT INTO session_summary_history(session_id, project_id, prompt, summary_json, ended_at, archived_at)
+        SELECT id, project_id, prompt, summary_json, ended_at, ? FROM sessions
+        WHERE id = ? AND project_id = ? AND summary_json IS NOT NULL`)
+        .run(now, input.sessionId, input.projectId);
+      this.db.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET ended_at = NULL, summary_json = NULL, prompt = excluded.prompt
+        WHERE sessions.project_id = excluded.project_id`)
+        .run(input.sessionId, input.projectId, input.cwd ?? null, input.agent ?? null, now, input.prompt);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
     const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(input.sessionId) as unknown as SessionRow;
     if (row.project_id !== input.projectId) throw new Error('Session ID is already owned by another project');
     return mapSession(row);
+  }
+
+  /** Completed runs that reopens replaced, oldest first. A malformed row throws; it is never read as a default. */
+  getSummaryHistory(sessionId: string, projectId: string): SummaryHistoryEntry[] {
+    const rows = this.db.prepare(`SELECT id, prompt, summary_json, ended_at, archived_at FROM session_summary_history
+      WHERE session_id = ? AND project_id = ? ORDER BY id`)
+      .all(sessionId, projectId) as unknown as Array<{
+        id: number; prompt: string | null; summary_json: string; ended_at: string | null; archived_at: string;
+      }>;
+    return rows.map((row) => {
+      if (!isValidStoredJson(row.summary_json, isSessionSummary)) {
+        throw new Error(`session_summary_history row ${row.id} is malformed`);
+      }
+      return {
+        prompt: row.prompt ?? '',
+        summary: JSON.parse(row.summary_json) as SessionSummary,
+        endedAt: row.ended_at,
+        archivedAt: row.archived_at,
+      };
+    });
   }
 
   getSession(sessionId: string): Session | null {

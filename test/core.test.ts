@@ -389,7 +389,7 @@ function schemaVersion(database: string): number {
 test('a new database records its schema version', () => {
   withDatabase((database) => {
     new MemoryStore(database).close();
-    assert.equal(schemaVersion(database), 4);
+    assert.equal(schemaVersion(database), 5);
   });
 });
 
@@ -418,7 +418,7 @@ test('opening a pre-fix database redacts stored prompts, summaries and observati
     assert.doesNotMatch(serialized, /AKIAIOSFODNN7EXAMPLE/);
     assert.match(serialized, /REDACTED/);
     assert.equal(hits.length, 1, 'FTS must stay in sync after in-place redaction');
-    assert.equal(schemaVersion(database), 4);
+    assert.equal(schemaVersion(database), 5);
   });
 });
 

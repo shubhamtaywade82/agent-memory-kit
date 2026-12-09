@@ -19,6 +19,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
+- Reopening a completed session no longer discards its previous summary (AMK-008). The active summary is still cleared, because the resumed run is not complete. The replaced summary is archived first in `session_summary_history`, and `MemoryStore.getSummaryHistory(sessionId, projectId)` reads it. The database moves to schema 5. The migration only adds a table, and it runs when the database is opened.
 - The default project is the git checkout root, not the working directory (AMK-007). A session started from a subdirectory of a checkout now joins the project of the root. Outside a checkout the project is still the directory. Users who ran from a subdirectory will see new session IDs under a different project. To keep the old project, set `AGENT_MEMORY_PROJECT_ID` to the subdirectory path that was used before.
 - MCP results for `mem_index`, `mem_search`, `mem_get` and `mem_session_end`, and the observation from `mem_record`, are now wrapped in a `<memory-evidence trust="untrusted">` block. The JSON sits between the label and the closing tag. Clients that parsed these results as bare JSON must update.
 - The Claude Code SessionStart context uses the same evidence helper, `src/core/evidence.ts`. Its output is unchanged.
