@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import type { HostLifecycleEvent } from '../contracts/lifecycle.js';
 import type { MemoryService } from '../core/memory-service.js';
-import { resolveProjectRoot } from '../core/project-identity.js';
+import { hookProjectId } from '../core/project-identity.js';
 import { createMemoryFromEnv } from '../factory.js';
 import { cursorHookStdout, translateCursor } from './cursor-events.js';
 
@@ -84,8 +84,7 @@ async function main(): Promise<void> {
     hookEventName = payloadField(payload, 'hook_event_name');
     const events = translateCursor(payload, new Date().toISOString());
     if (events.length > 0) {
-      const root = events.find((event) => event.cwd !== undefined)?.cwd ?? process.cwd();
-      const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(root);
+      const projectId = hookProjectId(events.find((event) => event.cwd !== undefined)?.cwd);
       const memory = createMemoryFromEnv();
       try {
         await apply(memory, projectId, events);

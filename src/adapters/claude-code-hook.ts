@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createMemoryFromEnv } from '../factory.js';
+import { hookProjectId } from '../core/project-identity.js';
 import { safeStringify } from '../core/redaction.js';
 import { wrapEvidence } from '../core/evidence.js';
 
@@ -42,7 +43,7 @@ async function main(): Promise<void> {
   const event = payload.hook_event_name ?? '';
   const sessionId = payload.session_id ?? `claude-${process.pid}`;
   const cwd = payload.cwd ?? process.cwd();
-  const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? cwd;
+  const projectId = hookProjectId(payload.cwd);
 
   try {
     if (event === 'SessionStart') {

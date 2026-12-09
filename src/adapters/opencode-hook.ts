@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import type { HostLifecycleEvent } from '../contracts/lifecycle.js';
 import type { MemoryService } from '../core/memory-service.js';
+import { hookProjectId } from '../core/project-identity.js';
 import { createMemoryFromEnv } from '../factory.js';
 import { translateOpenCode } from './opencode-events.js';
 
@@ -46,8 +47,8 @@ async function apply(memory: MemoryService, projectId: string, events: readonly 
 }
 
 /**
- * Reads one payload the installed plugin forwarded. The plugin sets `AGENT_MEMORY_PROJECT_ID` and `AGENT_MEMORY_DB`, so the
- * project and database are never guessed from the working directory. The hook always exits 0: a memory failure is reported
+ * Reads one payload the installed plugin forwarded. The plugin sets `AGENT_MEMORY_PROJECT_ID` and `AGENT_MEMORY_DB`. Without
+ * them the project is the checkout root of the directory the host reported, the same rule as every other hook. The hook always exits 0: a memory failure is reported
  * on stderr and never fails the host's tool call.
  */
 async function main(): Promise<void> {
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
     const raw: unknown = JSON.parse((await readStdin()) || '{}');
     const events = translateOpenCode(raw, new Date().toISOString());
     if (events.length === 0) return;
-    const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? process.cwd();
+    const projectId = hookProjectId(events.find((event) => event.cwd !== undefined)?.cwd);
     const memory = createMemoryFromEnv();
     try {
       await apply(memory, projectId, events);

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import type { HostLifecycleEvent } from '../contracts/lifecycle.js';
 import type { MemoryService } from '../core/memory-service.js';
+import { hookProjectId } from '../core/project-identity.js';
 import { createMemoryFromEnv } from '../factory.js';
 import { antigravityHookStdout, translateAntigravity } from './antigravity-events.js';
 
@@ -58,7 +59,7 @@ async function main(): Promise<void> {
     const writes = translateAntigravity(payload, occurredAt).filter((event) => event.type !== 'turn.completed');
     if (writes.length > 0) {
       const cwd = payloadField(payload, 'cwd');
-      const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? (typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd());
+      const projectId = hookProjectId(typeof cwd === 'string' ? cwd : undefined);
       const memory = createMemoryFromEnv();
       try {
         await apply(memory, projectId, writes);
