@@ -8,6 +8,9 @@ import { ensureOwnerOnlyDirectory, ensureOwnerOnlyFile } from './file-modes.js';
 import {
   isNumberArray, isObservationType, isSessionSummary, isStringArray, isValidStoredJson, parseStored, StoredRecordError,
 } from './stored-values.js';
+import {
+  EXPORT_FORMAT, EXPORT_FORMAT_VERSION, type ExportDocument, type ExportObservation, parseExportDocument,
+} from './export-format.js';
 
 interface SessionRow {
   id: string; project_id: string; cwd: string | null; agent: string | null;
@@ -17,6 +20,7 @@ interface ObservationRow {
   id: number; session_id: string; project_id: string; created_at: string; tool_name: string;
   type: string; title: string; narrative: string; facts: string; files: string;
   raw_tokens: number; tokens: number; embedding_json: string | null;
+  embedding_model: string | null; embedding_dim: number | null;
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
@@ -289,6 +293,20 @@ export interface RekeyTotals {
   readonly summaryHistory: number;
 }
 
+/** A session that retention would delete, with the number of observations deleting it would remove. */
+export interface RetentionCandidate {
+  readonly id: string;
+  readonly endedAt: string;
+  readonly observations: number;
+}
+
+/** Rows written by `importProject`. */
+export interface ImportTotals {
+  readonly sessions: number;
+  readonly observations: number;
+  readonly summaryHistory: number;
+}
+
 export class MemoryStore implements MemoryRepository {
   private readonly db: DatabaseSync;
 
@@ -533,11 +551,205 @@ export class MemoryStore implements MemoryRepository {
     return rows.map(mapObservation);
   }
 
+  /**
+   * Deletes a session and everything derived from it in this project, in one transaction: its observations (the cascade
+   * removes their search rows), its archived summaries, and quarantined copies of the session or of its observations.
+   * Returns false, and changes nothing, when the session does not exist in that project.
+   */
   deleteSession(sessionId: string, projectId: string): boolean {
-    // Observations go with the session through the foreign-key cascade. The delete trigger removes their FTS rows.
-    // The project_id predicate stops a caller from deleting another project's session by its ID.
-    const result = this.db.prepare('DELETE FROM sessions WHERE id = ? AND project_id = ?').run(sessionId, projectId);
-    return Number(result.changes) > 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const removed = this.removeSession(sessionId, projectId);
+      this.db.exec('COMMIT');
+      return removed;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private removeSession(sessionId: string, projectId: string): boolean {
+    // The project_id predicates stop a caller from deleting another project's rows by an ID.
+    if (!this.db.prepare('SELECT 1 AS found FROM sessions WHERE id = ? AND project_id = ?').get(sessionId, projectId)) return false;
+    this.db.prepare('DELETE FROM session_summary_history WHERE session_id = ? AND project_id = ?').run(sessionId, projectId);
+    // A quarantined observation has no row left, so it is matched by the session_id inside its JSON payload. The CASE keeps
+    // a payload that is not JSON from raising an error inside json_extract.
+    this.db.prepare(`DELETE FROM quarantine WHERE project_id = ? AND (
+        (source_table = 'sessions' AND source_id = ?)
+        OR (source_table = 'observations' AND source_id IN (SELECT CAST(id AS TEXT) FROM observations WHERE session_id = ? AND project_id = ?))
+        OR (source_table = 'observations' AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.session_id') END = ?)
+      )`).run(projectId, sessionId, sessionId, projectId, sessionId);
+    // The cascade deletes the observations, and the delete trigger removes their search rows.
+    this.db.prepare('DELETE FROM sessions WHERE id = ? AND project_id = ?').run(sessionId, projectId);
+    return true;
+  }
+
+  /** Deletes one observation and its quarantined copy. Its session and that session's summary are kept. */
+  deleteObservation(id: number, projectId: string): boolean {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const found = this.db.prepare('SELECT 1 AS found FROM observations WHERE id = ? AND project_id = ?').get(id, projectId) !== undefined;
+      if (found) {
+        this.db.prepare(`DELETE FROM quarantine WHERE project_id = ? AND source_table = 'observations' AND source_id = ?`)
+          .run(projectId, String(id));
+        // The delete trigger removes the observation's search rows.
+        this.db.prepare('DELETE FROM observations WHERE id = ? AND project_id = ?').run(id, projectId);
+      }
+      this.db.exec('COMMIT');
+      return found;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /**
+   * Sessions in one project that ended before `endedBefore`, compared as ISO 8601 text and exclusive of the cutoff. An
+   * active session has no end time and is never a candidate. Oldest first, so the same database and cutoff always give
+   * the same list.
+   */
+  retentionCandidates(projectId: string, endedBefore: string): RetentionCandidate[] {
+    const rows = this.db.prepare(`SELECT s.id AS id, s.ended_at AS endedAt,
+        (SELECT COUNT(*) FROM observations o WHERE o.session_id = s.id AND o.project_id = s.project_id) AS observations
+      FROM sessions s
+      WHERE s.project_id = ? AND s.ended_at IS NOT NULL AND s.ended_at < ?
+      ORDER BY s.ended_at, s.id`).all(projectId, endedBefore) as unknown as Array<{ id: string; endedAt: string; observations: number | bigint }>;
+    return rows.map((row) => ({ id: row.id, endedAt: row.endedAt, observations: Number(row.observations) }));
+  }
+
+  /** Deletes every retention candidate, with everything derived from it, in one transaction. Returns what it deleted. */
+  applyRetention(projectId: string, endedBefore: string): RetentionCandidate[] {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const candidates = this.retentionCandidates(projectId, endedBefore);
+      for (const candidate of candidates) this.removeSession(candidate.id, projectId);
+      this.db.exec('COMMIT');
+      return candidates;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** The live rows of one project as an export document (AMK-009). Quarantined rows are not included. */
+  exportProject(projectId: string, exportedAt = new Date().toISOString()): ExportDocument {
+    const sessions = (this.db.prepare('SELECT * FROM sessions WHERE project_id = ? ORDER BY started_at, id').all(projectId) as unknown as SessionRow[])
+      .map((row) => ({
+        id: row.id,
+        cwd: row.cwd,
+        agent: row.agent,
+        startedAt: row.started_at,
+        endedAt: row.ended_at,
+        prompt: row.prompt,
+        summary: row.summary_json === null ? null : parseStored(row.summary_json, isSessionSummary, 'sessions', row.id, 'summary_json'),
+      }));
+    const summaryHistory = (this.db.prepare('SELECT * FROM session_summary_history WHERE project_id = ? ORDER BY id').all(projectId) as unknown as Array<{
+      id: number; session_id: string; prompt: string | null; summary_json: string; ended_at: string | null; archived_at: string;
+    }>).map((row) => ({
+      sessionId: row.session_id,
+      prompt: row.prompt,
+      summary: parseStored(row.summary_json, isSessionSummary, 'session_summary_history', row.id, 'summary_json'),
+      endedAt: row.ended_at,
+      archivedAt: row.archived_at,
+    }));
+    const observations = (this.db.prepare('SELECT * FROM observations WHERE project_id = ? ORDER BY id').all(projectId) as unknown as ObservationRow[])
+      .map((row): ExportObservation => {
+        const observation = mapObservation(row);
+        const base = {
+          id: observation.id,
+          sessionId: observation.sessionId,
+          createdAt: observation.createdAt,
+          toolName: observation.toolName,
+          type: observation.type,
+          title: observation.title,
+          narrative: observation.narrative,
+          facts: observation.facts,
+          files: observation.files,
+          rawTokens: observation.rawTokens,
+          tokens: observation.tokens,
+        };
+        if (!observation.embedding) return base;
+        return { ...base, embedding: observation.embedding, embeddingModel: row.embedding_model, embeddingDimension: row.embedding_dim };
+      });
+    return {
+      format: EXPORT_FORMAT,
+      formatVersion: EXPORT_FORMAT_VERSION,
+      schemaVersion: SCHEMA_VERSION,
+      exportedAt,
+      projectId,
+      sessions,
+      summaryHistory,
+      observations,
+    };
+  }
+
+  /**
+   * Restores an export document in one transaction (AMK-009). Every row keeps its ID, so references made from outside still
+   * resolve. `targetProjectId` moves the rows to another project. Text is redacted as it is written, as on every other
+   * write path. The import is refused, and writes nothing, when a session or an observation ID already exists here.
+   */
+  importProject(value: unknown, targetProjectId?: string): ImportTotals {
+    const document = parseExportDocument(value);
+    if (document.schemaVersion > SCHEMA_VERSION) {
+      throw new Error(`Export schema version ${document.schemaVersion} is newer than this build (${SCHEMA_VERSION}). Upgrade agent-memory-kit before importing it.`);
+    }
+    const projectId = targetProjectId ?? document.projectId;
+    const redact = (text: string): string => redactSensitiveText(text);
+    const redactSummary = (summary: SessionSummary): SessionSummary => ({
+      request: redact(summary.request),
+      investigated: summary.investigated.map(redact),
+      learned: summary.learned.map(redact),
+      completed: summary.completed.map(redact),
+      nextSteps: summary.nextSteps.map(redact),
+    });
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const sessionExists = this.db.prepare('SELECT 1 AS found FROM sessions WHERE id = ?');
+      for (const session of document.sessions) {
+        if (sessionExists.get(session.id) !== undefined) throw new Error(`Session ${session.id} already exists in this database. Nothing was imported.`);
+      }
+      const observationExists = this.db.prepare('SELECT 1 AS found FROM observations WHERE id = ?');
+      for (const observation of document.observations) {
+        if (observationExists.get(observation.id) !== undefined) {
+          throw new Error(`Observation ${observation.id} already exists in this database. Nothing was imported.`);
+        }
+      }
+
+      const insertSession = this.db.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, ended_at, prompt, summary_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const session of document.sessions) {
+        insertSession.run(session.id, projectId, session.cwd, session.agent, session.startedAt, session.endedAt, redact(session.prompt),
+          session.summary === null ? null : JSON.stringify(redactSummary(session.summary)));
+      }
+      const insertObservation = this.db.prepare(`INSERT INTO observations(id, session_id, project_id, created_at, tool_name, type, title,
+          narrative, facts, files, raw_tokens, tokens, embedding_json, embedding_model, embedding_dim)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const observation of document.observations) {
+        insertObservation.run(
+          observation.id, observation.sessionId, projectId, observation.createdAt, redact(observation.toolName), observation.type,
+          redact(observation.title), redact(observation.narrative),
+          JSON.stringify(observation.facts.map(redact)), JSON.stringify(observation.files.map(redact)),
+          observation.rawTokens, observation.tokens,
+          observation.embedding === undefined ? null : JSON.stringify(observation.embedding),
+          observation.embeddingModel ?? null, observation.embeddingDimension ?? null,
+        );
+      }
+      const insertHistory = this.db.prepare(`INSERT INTO session_summary_history(session_id, project_id, prompt, summary_json, ended_at, archived_at)
+        VALUES (?, ?, ?, ?, ?, ?)`);
+      for (const entry of document.summaryHistory) {
+        insertHistory.run(entry.sessionId, projectId, entry.prompt === null ? null : redact(entry.prompt),
+          JSON.stringify(redactSummary(entry.summary)), entry.endedAt, entry.archivedAt);
+      }
+      this.db.exec('COMMIT');
+      return {
+        sessions: document.sessions.length,
+        observations: document.observations.length,
+        summaryHistory: document.summaryHistory.length,
+      };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   lastSummary(projectId: string): Session | null {

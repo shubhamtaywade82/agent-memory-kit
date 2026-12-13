@@ -8,6 +8,7 @@ import {
   doctor, hostStatus, installDetectedHosts, listHosts, type UninstallReport, uninstallHost,
 } from './integrations/manager.js';
 import { type InstallReport, installHost } from './integrations/shared/install.js';
+import { isLifecycleCommand, runLifecycleCommand } from './cli-lifecycle.js';
 
 function parseArgs(args: string[]): { positional: string[]; options: Record<string, string> } {
   const positional: string[] = [];
@@ -26,7 +27,7 @@ function parseArgs(args: string[]): { positional: string[]; options: Record<stri
 }
 
 function help(): void {
-  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  rekey-projects [--only PATH] [--apply]   (moves rows stored under a checkout subdirectory to the checkout root; dry run unless --apply)\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n  MEMORY_LLM_ENABLED=true (explicit opt-in to observation compression via OpenAI-compatible endpoint)\n  MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1\n  MEMORY_LLM_MODEL=qwen3.5:9b\n  MEMORY_EMBEDDINGS_ENABLED=true (explicit opt-in to Ollama semantic search)\n  MEMORY_EMBEDDING_MODEL=nomic-embed-text\n`);
+  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  rekey-projects [--only PATH] [--apply]   (moves rows stored under a checkout subdirectory to the checkout root; dry run unless --apply)\n  delete-session --session-id ID [--project ID]\n  delete-observation --id N [--project ID]\n  retain --older-than-days N [--project ID] [--apply]   (dry run unless --apply; active sessions are never deleted)\n  export --out PATH [--project ID]\n  import --in PATH [--project ID]\n  backup --out PATH\n  restore --from PATH [--replace]   (an existing database is moved aside, never deleted)\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n  MEMORY_LLM_ENABLED=true (explicit opt-in to observation compression via OpenAI-compatible endpoint)\n  MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1\n  MEMORY_LLM_MODEL=qwen3.5:9b\n  MEMORY_EMBEDDINGS_ENABLED=true (explicit opt-in to Ollama semantic search)\n  MEMORY_EMBEDDING_MODEL=nomic-embed-text\n`);
 }
 
 function printInstallReport(report: InstallReport): void {
@@ -151,6 +152,7 @@ async function main(): Promise<void> {
   if (command === 'install') return runInstall(positional[1] ?? '', options);
   if (command === 'integrations') return runIntegrations(positional[1] ?? '', positional[2] ?? '', options);
   if (command === 'rekey-projects') return runRekeyProjects(options);
+  if (isLifecycleCommand(command)) return runLifecycleCommand(command, options);
   if (command === 'mcp') {
     await import('./mcp/server.js');
     return;

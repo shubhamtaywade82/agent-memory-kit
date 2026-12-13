@@ -307,6 +307,24 @@ Each observation stores `type`, `title`, `narrative`, `facts`, `files`, `toolNam
 
 `rawTokens` and `tokens` are rough size estimates using approximately four characters per token. They are useful for comparing raw event size with compressed observation size, not for billing-grade token accounting. Actual tokenization varies by model and language.
 
+## Lifecycle: delete, retain, export, back up and restore
+
+These commands are CLI-only. The MCP server does not expose them, because an MCP client acts on model output, and a poisoned observation must not be able to delete or restore memory. Each command uses `AGENT_MEMORY_DB`, and the project named by `--project` (default: the checkout root).
+
+| Command | What it does |
+| --- | --- |
+| `delete-session --session-id ID` | Deletes the session, its observations and their search entries, its archived summaries, and quarantined copies of any of them. |
+| `delete-observation --id N` | Deletes one observation, its search entry and its quarantined copy. The session and its summary are kept. The summary may still contain text derived from the observation. Delete the session to remove that too. |
+| `retain --older-than-days N [--apply]` | Deletes sessions that ended before the cutoff, with everything they own. A dry run unless `--apply`, which writes a backup first. Active sessions are never deleted. Nothing is deleted automatically: persisted memory is not discarded silently, so retention runs only when you invoke it. |
+| `export --out FILE` | Writes the project's sessions, observations, archived summaries and embeddings as JSON (`agent-memory-export`, format version 1). Refuses to overwrite an existing file. Owner-only. Quarantined rows are not included. |
+| `import --in FILE [--project ID]` | Restores an export, keeping every row ID. Nothing is written when the file does not match the format, names a newer schema, or has a session or observation ID that already exists here. Text is redacted as it is written. |
+| `backup --out FILE` | Writes a consistent SQLite copy with `VACUUM INTO`, checks it with `integrity_check`, and reports its counts. Owner-only. |
+| `restore --from FILE [--replace]` | Verifies the backup, then restores it. An existing database is refused unless `--replace` is given. `--replace` renames the old file and its `-wal` and `-shm` files aside. Nothing is deleted. |
+
+Stop every hook and MCP server that uses the database before `restore --replace`. A process that already has the old file open keeps writing to the moved-aside copy.
+
+Compaction, which would drop vectors or old text while keeping summaries, is not implemented. No diagnostics command has been added yet. `stats` and the dry runs above are the only inspection tools.
+
 ## Security and operational notes
 
 - Memory is project-scoped, but the default database path is local to the current project. Set a distinct `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID` when running multiple projects or agents.

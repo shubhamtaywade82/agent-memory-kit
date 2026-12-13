@@ -29,6 +29,8 @@ Reports are acknowledged on a best-effort basis. There is no response-time commi
 | Raw tool input and output | No. Only truncated, redacted, compressed observations are stored | Yes |
 | Quarantined records | Yes, in the `quarantine` table (schema 4). Each is a malformed row or value with its reason. Nothing is restored automatically | Yes. The stored copy is redacted, so a credential in a malformed row is not kept in cleartext |
 
+Exports (`export`) and backups (`backup`) are plain copies of stored memory. Both are written owner-only and contain every session prompt, observation, summary and embedding of the project, as stored. Treat them like the database: keep them out of version control and shared folders. Deletion removes rows, not copies. A backup or export made before a deletion still holds the deleted data until that file is removed.
+
 No network request is made by default. The optional LLM compressor and the optional Ollama embedder send data to the endpoints configured in the environment. Those endpoints are not restricted to localhost. The optional LLM summariser receives the session prompt as stored, so it sees redacted text for rows written after the F1 fix. Its payload is bounded: at most 200 observations, and only the newest 64,000 characters of their text. Older observations stay in storage but are left out of that session's summary (AMK-004).
 
 ## Scope of the security model

@@ -1,0 +1,40 @@
+{
+  "format": "agent-memory-export",
+  "formatVersion": 1,
+  "schemaVersion": 5,
+  "exportedAt": "2026-01-03T00:00:00.000Z",
+  "projectId": "fixture-project",
+  "sessions": [
+    {
+      "id": "fixture-session",
+      "cwd": "/work/fixture",
+      "agent": "claude-code",
+      "startedAt": "2026-01-01T09:00:00.000Z",
+      "endedAt": "2026-01-01T09:30:00.000Z",
+      "prompt": "Fix the invoice rounding",
+      "summary": {
+        "request": "Fix the invoice rounding",
+        "investigated": ["src/invoice.ts"],
+        "learned": ["Rounding happens twice"],
+        "completed": ["Rounded once"],
+        "nextSteps": []
+      }
+    }
+  ],
+  "summaryHistory": [],
+  "observations": [
+    {
+      "id": 7,
+      "sessionId": "fixture-session",
+      "createdAt": "2026-01-01T09:10:00.000Z",
+      "toolName": "Edit",
+      "type": "bugfix",
+      "title": "Rounded invoice total once",
+      "narrative": "Removed the second rounding step.",
+      "facts": ["rounding happens once"],
+      "files": ["src/invoice.ts"],
+      "rawTokens": 120,
+      "tokens": 30
+    }
+  ]
+}
