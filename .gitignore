@@ -4,3 +4,4 @@ dist/
 .agent-memory/
 *.tsbuildinfo
 coverage/
+test-results/

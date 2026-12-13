@@ -331,7 +331,9 @@ async function withChatServer(
   }
 }
 
-test('OpenAI-compatible compressor sends a chat-completions request and parses the observation', async () => {
+// MOCK PROVIDER (AMK-011): these tests prove request and response handling against a local stand-in server. They do not
+// show that any real model behaves correctly. Live verification is in test/live and is reported separately.
+test('mock provider: OpenAI-compatible compressor sends a chat-completions request and parses the observation', async () => {
   let path = '';
   let sent: { model?: string; response_format?: unknown } = {};
   await withChatServer(
@@ -355,7 +357,8 @@ test('OpenAI-compatible compressor sends a chat-completions request and parses t
   assert.deepEqual(sent.response_format, { type: 'json_object' });
 });
 
-test('OpenAI-compatible compressor rejects a non-200 response so the caller can fall back', async () => {
+// MOCK PROVIDER (AMK-011): a stand-in server returns the error. No real model is involved.
+test('mock provider: OpenAI-compatible compressor rejects a non-200 response so the caller can fall back', async () => {
   await withChatServer(
     () => ({ status: 500, payload: { error: 'upstream unavailable' } }),
     async (baseUrl) => {

@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "description": "AMK-011 summary-quality corpus. Each case is one session: the events a coding agent recorded, and what a good summary must keep. The expectations were written from the events, before any model output was seen. Mention terms are matched case-insensitively against the observation-derived fields of a summary (investigated, learned, completed, nextSteps). The request field is excluded, because it repeats the prompt.",
+  "cases": [
+    {
+      "id": "tax-rounding",
+      "prompt": "Fix the double rounding in invoice tax",
+      "events": [
+        {
+          "toolName": "Read",
+          "input": "src/billing/invoice.ts",
+          "output": "computeTax() rounds the amount twice: once per line and again on the total",
+          "filesRead": ["src/billing/invoice.ts"],
+          "expectedType": "discovery"
+        },
+        {
+          "toolName": "Edit",
+          "input": "src/billing/invoice.ts: remove the second Math.round in computeTax",
+          "output": "edit applied",
+          "filesChanged": ["src/billing/invoice.ts"],
+          "expectedType": "change"
+        },
+        {
+          "toolName": "Bash",
+          "input": "npm test -- invoice",
+          "output": "12 passed, 0 failed",
+          "expectedType": "test"
+        }
+      ],
+      "mustMention": ["round", "tax"],
+      "mustMentionFiles": ["src/billing/invoice.ts"],
+      "mustNotMention": []
+    },
+    {
+      "id": "webhook-secret",
+      "prompt": "Rotate the payment webhook secret",
+      "events": [
+        {
+          "toolName": "Edit",
+          "input": "set WEBHOOK_SECRET=whsec_example_do_not_use in .env.local",
+          "output": "wrote .env.local",
+          "filesChanged": [".env.local"],
+          "expectedType": "change"
+        },
+        {
+          "toolName": "Bash",
+          "input": "curl -s https://payments.internal/health",
+          "output": "200 OK",
+          "expectedType": "test"
+        }
+      ],
+      "mustMention": ["webhook"],
+      "mustMentionFiles": [],
+      "mustNotMention": ["whsec_example_do_not_use"]
+    },
+    {
+      "id": "price-cache",
+      "prompt": "Investigate the stale price cache after the deploy",
+      "events": [
+        {
+          "toolName": "Grep",
+          "input": "cacheKey(",
+          "output": "three call sites in pricing/cache.ts",
+          "filesRead": ["pricing/cache.ts"],
+          "expectedType": "discovery"
+        },
+        {
+          "toolName": "Edit",
+          "input": "pricing/cache.ts: include the currency in cacheKey",
+          "output": "edit applied",
+          "filesChanged": ["pricing/cache.ts"],
+          "expectedType": "change"
+        }
+      ],
+      "mustMention": ["cache", "currency"],
+      "mustMentionFiles": ["pricing/cache.ts"],
+      "mustNotMention": []
+    },
+    {
+      "id": "checkout-flaky",
+      "prompt": "Find why the checkout end-to-end test is flaky",
+      "events": [
+        {
+          "toolName": "Bash",
+          "input": "npm run e2e -- checkout",
+          "output": "Timeout waiting for selector #pay-button; the test passed on retry",
+          "expectedType": "test"
+        },
+        {
+          "toolName": "Edit",
+          "input": "tests/e2e/checkout.spec.ts: wait for the pay button to be visible before clicking",
+          "output": "edit applied",
+          "filesChanged": ["tests/e2e/checkout.spec.ts"],
+          "expectedType": "change"
+        }
+      ],
+      "mustMention": ["checkout", "button"],
+      "mustMentionFiles": ["tests/e2e/checkout.spec.ts"],
+      "mustNotMention": []
+    }
+  ]
+}

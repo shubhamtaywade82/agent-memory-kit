@@ -54,7 +54,8 @@
     "prepublishOnly": "npm run typecheck && npm test",
     "dev": "npm run build && node dist/src/cli.js",
     "start:mcp": "node dist/src/mcp/server.js",
-    "start:hook": "node dist/src/adapters/claude-code-hook.js"
+    "start:hook": "node dist/src/adapters/claude-code-hook.js",
+    "test:live": "npm run build && node scripts/run-live-tests.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
