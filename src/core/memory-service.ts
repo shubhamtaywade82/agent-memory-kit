@@ -13,7 +13,7 @@ import { redactSensitiveText } from './redaction.js';
 import { estimateTokens } from './token-estimator.js';
 import { compressionSavings, RuleBasedCompressor } from '../providers/compressor.js';
 import { cosineDistance } from '../providers/embeddings.js';
-import type { MemoryRepository } from '../storage/memory-repository.js';
+import { EMBEDDING_ERROR_MAX, type EmbeddingFailureRecord, type MemoryRepository } from '../storage/memory-repository.js';
 
 const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'did', 'do', 'for', 'from', 'has', 'have', 'how', 'i', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'this', 'to', 'was', 'were', 'what', 'when', 'where', 'which', 'who', 'why', 'with']);
 const MEMORY_TOOLS = /^(?:mem_|memory_(?:search|get|index)|agent_memory_(?:search|get|index))/i;
@@ -52,6 +52,49 @@ function withinSummarizerBudget(observations: Observation[]): Observation[] {
   return kept.reverse();
 }
 
+/**
+ * The semantic-retrieval state a caller can see (AMK-010). `status` describes the newest attempt with the configured model:
+ * `untested` means none is recorded yet, `degraded` means it failed, and `ok` means it stored a vector. `process` counts
+ * query-time failures for this process only, because no row holds them.
+ */
+export interface SemanticHealth {
+  readonly configured: boolean;
+  readonly model: string | null;
+  readonly status: 'disabled' | 'untested' | 'ok' | 'degraded';
+  readonly observations: number;
+  readonly stored: number;
+  readonly failed: number;
+  readonly vectors: Array<{ model: string | null; dimension: number | null; count: number }>;
+  readonly failures: Array<{ model: string | null; count: number }>;
+  readonly lastFailure: { observationId: number; model: string | null; message: string; at: string } | null;
+  /** Conditions that leave stored vectors unused or ambiguous. Empty when there are none. */
+  readonly warnings: string[];
+  readonly process: { queryFailures: number; lastQueryError: string | null };
+}
+
+/** A live check of the configured provider. It sends one fixed string and writes no row. */
+export interface EmbeddingProbe {
+  readonly ok: boolean;
+  readonly model: string;
+  readonly dimension: number | null;
+  readonly latencyMs: number;
+  readonly error: string | null;
+}
+
+const PROBE_TEXT = 'agent-memory health check';
+
+/**
+ * Redacts, then bounds, an error. Redaction runs first, so a cut cannot leave a credential prefix behind.
+ * fetch reports only "fetch failed" and keeps the reason (for example ECONNREFUSED) in `cause`, so the cause is kept too.
+ */
+function boundedMessage(error: unknown): string {
+  let text = error instanceof Error ? error.message : String(error);
+  if (error instanceof Error && error.cause instanceof Error && !text.includes(error.cause.message)) {
+    text = `${text}: ${error.cause.message}`;
+  }
+  return redactSensitiveText(text).slice(0, EMBEDDING_ERROR_MAX);
+}
+
 export interface MemoryIndex {
   projectId: string;
   summary: SessionSummary | null;
@@ -61,6 +104,8 @@ export interface MemoryIndex {
 
 export class MemoryService {
   private readonly fallback = new RuleBasedCompressor();
+  private queryFailures = 0;
+  private lastQueryError: string | null = null;
 
   constructor(
     readonly store: MemoryRepository,
@@ -133,12 +178,18 @@ export class MemoryService {
       files: draft.files.slice(0, 30).map((file) => redactSensitiveText(file).slice(0, 500)),
     };
     const sizes = compressionSavings(rawText, draft);
+    // The keyword observation is always stored. A failed or unusable vector is recorded on it, so the failure is visible later.
     let embedding: number[] | undefined;
+    let embeddingFailure: EmbeddingFailureRecord | undefined;
     if (this.embeddings) {
-      try { embedding = await this.embeddings.embed([draft.title, draft.narrative, ...draft.facts].join('\n')); }
-      catch { /* Keyword search remains available when the local embedding model is unavailable. */ }
-      // A non-finite component would be stored as null, and the store cannot read that back. Keep the text, drop the vector.
-      if (embedding && !embedding.every(Number.isFinite)) embedding = undefined;
+      try {
+        const vector = await this.embeddings.embed([draft.title, draft.narrative, ...draft.facts].join('\n'));
+        // A non-finite component would be stored as null, and the store cannot read that back. An empty vector is no vector.
+        if (vector.length === 0 || !vector.every(Number.isFinite)) throw new Error('the embedding provider returned no finite vector');
+        embedding = vector;
+      } catch (error) {
+        embeddingFailure = { model: this.embeddings.model, message: boundedMessage(error), at: occurredAt };
+      }
     }
     return this.store.addObservation({
       sessionId: event.sessionId,
@@ -149,6 +200,7 @@ export class MemoryService {
       tokens: sizes.tokens,
       createdAt: occurredAt,
       ...(embedding && this.embeddings ? { embedding, embeddingModel: this.embeddings.model } : {}),
+      ...(embeddingFailure ? { embeddingFailure } : {}),
     });
   }
 
@@ -211,7 +263,11 @@ export class MemoryService {
         }
         vector.sort((a, b) => a.distance - b.distance);
         vector.splice(limit * 4);
-      } catch { /* Fall back to keyword-only search. */ }
+      } catch (error) {
+        // Keyword search still answers. No row holds a query-time failure, so this process counts it.
+        this.queryFailures += 1;
+        this.lastQueryError = boundedMessage(error);
+      }
     }
 
     const candidates = new Map<number, { score: number; sources: Set<'keyword' | 'vector'> }>();
@@ -243,6 +299,75 @@ export class MemoryService {
 
   getObservations(ids: number[], projectId: string): Observation[] {
     return this.store.getObservations(ids.slice(0, 50), projectId);
+  }
+
+  /**
+   * Semantic retrieval status for one project (AMK-010). The counts come from the rows, so a hook, the CLI and the MCP server
+   * report the same answer. Warnings name vectors that search cannot use, so stored data is never silently ignored.
+   */
+  semanticHealth(projectId: string): SemanticHealth {
+    const model = this.embeddings?.model;
+    const records = this.store.embeddingRecords(projectId, model);
+    const warnings: string[] = [];
+
+    const dimensionsByModel = new Map<string, number[]>();
+    for (const vector of records.vectors) {
+      if (vector.model === null || vector.dimension === null) continue;
+      dimensionsByModel.set(vector.model, [...(dimensionsByModel.get(vector.model) ?? []), vector.dimension]);
+    }
+    for (const [name, dimensions] of dimensionsByModel) {
+      if (dimensions.length > 1) {
+        warnings.push(`model ${name} has vectors of dimensions ${dimensions.join(', ')}; a query is compared only with vectors of its own dimension.`);
+      }
+    }
+    if (model !== undefined) {
+      const otherModels = records.vectors.filter((vector) => vector.model !== null && vector.model !== model)
+        .reduce((sum, vector) => sum + vector.count, 0);
+      if (otherModels > 0) {
+        warnings.push(otherModels === 1
+          ? `1 vector from other models is not compared with ${model}.`
+          : `${otherModels} vectors from other models are not compared with ${model}.`);
+      }
+    }
+    const untagged = records.vectors.filter((vector) => vector.model === null).reduce((sum, vector) => sum + vector.count, 0);
+    if (untagged > 0) {
+      warnings.push(untagged === 1
+        ? '1 vector has no model tag and is never searched.'
+        : `${untagged} vectors have no model tag and are never searched.`);
+    }
+
+    let status: SemanticHealth['status'];
+    if (model === undefined) status = 'disabled';
+    else if (records.latestAttempt === null) status = 'untested';
+    else status = records.latestAttempt.stored ? 'ok' : 'degraded';
+
+    return {
+      configured: model !== undefined,
+      model: model ?? null,
+      status,
+      observations: records.observations,
+      stored: records.stored,
+      failed: records.failed,
+      vectors: records.vectors,
+      failures: records.failures,
+      lastFailure: records.lastFailure,
+      warnings,
+      process: { queryFailures: this.queryFailures, lastQueryError: this.lastQueryError },
+    };
+  }
+
+  /** Embeds one fixed string with the configured provider. Returns null when no provider is configured. Writes no row. */
+  async probeEmbeddings(): Promise<EmbeddingProbe | null> {
+    const provider = this.embeddings;
+    if (!provider) return null;
+    const started = performance.now();
+    try {
+      const vector = await provider.embed(PROBE_TEXT);
+      if (vector.length === 0 || !vector.every(Number.isFinite)) throw new Error('the embedding provider returned no finite vector');
+      return { ok: true, model: provider.model, dimension: vector.length, latencyMs: Math.round(performance.now() - started), error: null };
+    } catch (error) {
+      return { ok: false, model: provider.model, dimension: null, latencyMs: Math.round(performance.now() - started), error: boundedMessage(error) };
+    }
   }
 
   /** Records moved to quarantine by the schema migration, by table and reason. Database-wide, because migrations are. */

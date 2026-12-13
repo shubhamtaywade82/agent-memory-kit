@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import type { KeywordCandidate, Observation, Session, SessionInput, SessionSummary } from '../core/types.js';
 import { redactSensitiveText } from '../core/redaction.js';
-import type { MemoryRepository, NewObservation } from './memory-repository.js';
+import {
+  EMBEDDING_ERROR_MAX, type EmbeddingRecords, type MemoryRepository, type NewObservation,
+} from './memory-repository.js';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { ensureOwnerOnlyDirectory, ensureOwnerOnlyFile } from './file-modes.js';
@@ -21,10 +23,11 @@ interface ObservationRow {
   type: string; title: string; narrative: string; facts: string; files: string;
   raw_tokens: number; tokens: number; embedding_json: string | null;
   embedding_model: string | null; embedding_dim: number | null;
+  embedding_error: string | null; embedding_error_model: string | null; embedding_error_at: string | null;
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -230,12 +233,24 @@ function migrateToV5(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS session_summary_history_by_session ON session_summary_history(project_id, session_id, id)');
 }
 
+/**
+ * AMK-010: a failed embedding attempt is kept on the observation it belonged to. Before this, the failure was swallowed,
+ * so semantic retrieval could be silently absent. The columns are empty for every row written before this migration,
+ * which is correct: those rows were never attempted with a provider that reported back.
+ */
+function migrateToV6(db: DatabaseSync): void {
+  db.exec('ALTER TABLE observations ADD COLUMN embedding_error TEXT');
+  db.exec('ALTER TABLE observations ADD COLUMN embedding_error_model TEXT');
+  db.exec('ALTER TABLE observations ADD COLUMN embedding_error_at TEXT');
+}
+
 const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 1, up: (db) => db.exec(SCHEMA_V1) },
   { version: 2, up: migrateToV2 },
   { version: 3, up: migrateToV3 },
   { version: 4, up: migrateToV4 },
   { version: 5, up: migrateToV5 },
+  { version: 6, up: migrateToV6 },
 ];
 
 function mapSession(row: SessionRow): Session {
@@ -475,10 +490,13 @@ export class MemoryStore implements MemoryRepository {
   }
 
   addObservation(input: NewObservation): Observation {
+    const failure = input.embeddingFailure;
+    if (input.embedding && failure) throw new Error('An observation holds a vector or a failed embedding attempt, not both');
     const result = this.db.prepare(`INSERT INTO observations(
       session_id, project_id, created_at, tool_name, type, title, narrative,
-      facts, files, raw_tokens, tokens, embedding_json, embedding_model, embedding_dim
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      facts, files, raw_tokens, tokens, embedding_json, embedding_model, embedding_dim,
+      embedding_error, embedding_error_model, embedding_error_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         input.sessionId, input.projectId, input.createdAt, input.toolName, input.draft.type,
         input.draft.title, input.draft.narrative, JSON.stringify(input.draft.facts),
@@ -487,9 +505,47 @@ export class MemoryStore implements MemoryRepository {
         // A vector without a model tag is stored but never matched, so it cannot be compared by mistake.
         input.embedding && input.embeddingModel ? input.embeddingModel : null,
         input.embedding ? input.embedding.length : null,
+        // Redacted and bounded here as well as in the service: the store is the boundary every write passes through.
+        failure ? redactSensitiveText(failure.message).slice(0, EMBEDDING_ERROR_MAX) : null,
+        failure ? failure.model : null,
+        failure ? failure.at : null,
       );
     const row = this.db.prepare('SELECT * FROM observations WHERE id = ?').get(Number(result.lastInsertRowid)) as unknown as ObservationRow;
     return mapObservation(row);
+  }
+
+  embeddingRecords(projectId: string, model?: string): EmbeddingRecords {
+    const totals = this.db.prepare(`SELECT COUNT(*) AS observations,
+        COALESCE(SUM(CASE WHEN embedding_json IS NOT NULL THEN 1 ELSE 0 END), 0) AS stored,
+        COALESCE(SUM(CASE WHEN embedding_error IS NOT NULL THEN 1 ELSE 0 END), 0) AS failed
+      FROM observations WHERE project_id = ?`).get(projectId) as { observations: number | bigint; stored: number | bigint; failed: number | bigint };
+    const vectors = this.db.prepare(`SELECT embedding_model AS model, embedding_dim AS dimension, COUNT(*) AS count
+      FROM observations WHERE project_id = ? AND embedding_json IS NOT NULL
+      GROUP BY embedding_model, embedding_dim ORDER BY embedding_model, embedding_dim`)
+      .all(projectId) as Array<{ model: string | null; dimension: number | null; count: number | bigint }>;
+    const failures = this.db.prepare(`SELECT embedding_error_model AS model, COUNT(*) AS count
+      FROM observations WHERE project_id = ? AND embedding_error IS NOT NULL
+      GROUP BY embedding_error_model ORDER BY embedding_error_model`)
+      .all(projectId) as Array<{ model: string | null; count: number | bigint }>;
+    const last = this.db.prepare(`SELECT id, embedding_error_model AS model, embedding_error AS message, embedding_error_at AS at
+      FROM observations WHERE project_id = ? AND embedding_error IS NOT NULL ORDER BY id DESC LIMIT 1`)
+      .get(projectId) as { id: number; model: string | null; message: string; at: string } | undefined;
+    let latestAttempt: EmbeddingRecords['latestAttempt'] = null;
+    if (model !== undefined) {
+      const attempt = this.db.prepare(`SELECT id, embedding_json IS NOT NULL AS stored FROM observations
+        WHERE project_id = ? AND ((embedding_json IS NOT NULL AND embedding_model = ?) OR (embedding_error IS NOT NULL AND embedding_error_model = ?))
+        ORDER BY id DESC LIMIT 1`).get(projectId, model, model) as { id: number; stored: number } | undefined;
+      latestAttempt = attempt ? { observationId: Number(attempt.id), stored: Number(attempt.stored) === 1 } : null;
+    }
+    return {
+      observations: Number(totals.observations),
+      stored: Number(totals.stored),
+      failed: Number(totals.failed),
+      vectors: vectors.map((row) => ({ model: row.model, dimension: row.dimension === null ? null : Number(row.dimension), count: Number(row.count) })),
+      failures: failures.map((row) => ({ model: row.model, count: Number(row.count) })),
+      lastFailure: last ? { observationId: Number(last.id), model: last.model, message: last.message, at: last.at } : null,
+      latestAttempt,
+    };
   }
 
   /** Counts of records moved to the quarantine table, by source table and reason. Empty when nothing was quarantined. */

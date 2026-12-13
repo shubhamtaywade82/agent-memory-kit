@@ -198,9 +198,17 @@ async function main(): Promise<void> {
         process.stdout.write(`${JSON.stringify(memory.getObservations(ids, projectId), null, 2)}\n`);
         break;
       }
-      case 'stats':
-        process.stdout.write(`${JSON.stringify({ ...memory.tokenTotals(projectId), quarantined: memory.quarantineSummary() }, null, 2)}\n`);
+      case 'stats': {
+        // --probe makes one call to the configured embedding provider. Without it, stats read only the database.
+        const probe = options.probe === 'true' ? await memory.probeEmbeddings() : undefined;
+        const semantic = memory.semanticHealth(projectId);
+        process.stdout.write(`${JSON.stringify({
+          ...memory.tokenTotals(projectId),
+          quarantined: memory.quarantineSummary(),
+          semantic: probe === undefined ? semantic : { ...semantic, probe },
+        }, null, 2)}\n`);
         break;
+      }
       default:
         help();
         throw new Error(`Unknown command: ${command}`);

@@ -70,7 +70,7 @@ const readToolDefinitions: Tool[] = [
   },
   {
     name: 'mem_stats',
-    description: 'Show memory counts and approximate token savings for a project.',
+    description: 'Show memory counts, approximate token savings and semantic retrieval status (configured model, failures, degradation) for a project.',
     inputSchema: { type: 'object', properties: { projectId: { type: 'string' } }, additionalProperties: false },
   },
 ];
@@ -173,7 +173,7 @@ async function callTool(name: string, args: Args): Promise<CallToolResult> {
       return evidenceResult(memory.getObservations(args.ids as number[], projectId));
     }
     case 'mem_stats':
-      return resultText(memory.tokenTotals(projectId));
+      return resultText({ ...memory.tokenTotals(projectId), semantic: memory.semanticHealth(projectId) });
     case 'mem_session_start': {
       const sessionId = boundedText(args, 'sessionId', LIMITS.sessionId);
       const prompt = boundedText(args, 'prompt', LIMITS.prompt);

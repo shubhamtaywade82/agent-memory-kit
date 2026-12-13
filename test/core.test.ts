@@ -389,7 +389,7 @@ function schemaVersion(database: string): number {
 test('a new database records its schema version', () => {
   withDatabase((database) => {
     new MemoryStore(database).close();
-    assert.equal(schemaVersion(database), 5);
+    assert.equal(schemaVersion(database), 6);
   });
 });
 
@@ -397,8 +397,10 @@ test('opening a pre-fix database redacts stored prompts, summaries and observati
   withDatabase((database) => {
     new MemoryStore(database).close();
     const raw = new DatabaseSync(database);
-    // A real pre-fix database has neither the v3 columns nor the v3 version, so the simulation removes both.
-    raw.exec('ALTER TABLE observations DROP COLUMN embedding_model; ALTER TABLE observations DROP COLUMN embedding_dim;');
+    // A real pre-fix database has neither the v3 columns nor the v6 columns, nor their versions, so the simulation removes them all.
+    raw.exec(`ALTER TABLE observations DROP COLUMN embedding_model; ALTER TABLE observations DROP COLUMN embedding_dim;
+      ALTER TABLE observations DROP COLUMN embedding_error; ALTER TABLE observations DROP COLUMN embedding_error_model;
+      ALTER TABLE observations DROP COLUMN embedding_error_at;`);
     raw.exec('PRAGMA user_version = 1');
     raw.prepare(`INSERT INTO sessions(id, project_id, cwd, agent, started_at, prompt, summary_json)
       VALUES ('old', 'legacy', NULL, NULL, '2026-01-01T00:00:00Z', 'Rotate AKIAIOSFODNN7EXAMPLE today', ?)`)
@@ -418,7 +420,7 @@ test('opening a pre-fix database redacts stored prompts, summaries and observati
     assert.doesNotMatch(serialized, /AKIAIOSFODNN7EXAMPLE/);
     assert.match(serialized, /REDACTED/);
     assert.equal(hits.length, 1, 'FTS must stay in sync after in-place redaction');
-    assert.equal(schemaVersion(database), 5);
+    assert.equal(schemaVersion(database), 6);
   });
 });
 

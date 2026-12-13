@@ -208,7 +208,16 @@ OLLAMA_BASE_URL=http://127.0.0.1:11434
 MEMORY_EMBEDDING_MODEL=nomic-embed-text
 ```
 
-New observations receive embeddings. Search embeds the query, calculates cosine distance against the stored vectors, and fuses keyword/vector rankings using reciprocal-rank fusion. The default maximum cosine distance is `0.85`; tune `maxDistance` through the TypeScript API. When Ollama is unavailable, the service falls back to FTS5.
+New observations receive embeddings. Search embeds the query, calculates cosine distance against the stored vectors, and fuses keyword/vector rankings using reciprocal-rank fusion. The default maximum cosine distance is `0.85`; tune `maxDistance` through the TypeScript API. When Ollama is unavailable, the service falls back to FTS5. The observation is still stored, and search still answers from keywords.
+
+A failed embedding is kept on the observation it belonged to: its error (redacted, at most 200 characters, with the cause `fetch` reports) and the model that failed. `stats` reports the state:
+
+- `semantic.status`: `disabled` (no provider configured), `untested` (no attempt with the configured model is recorded yet), `ok` (the newest attempt stored a vector) or `degraded` (the newest attempt failed). Earlier failures stay counted in `failed` and `lastFailure`, but do not change an `ok` status.
+- `semantic.vectors`: stored vectors by model and dimension. Search compares only vectors of the configured model and of the query's dimension.
+- `semantic.warnings`: vectors that search cannot use, because they belong to another model, have no model tag, or mix dimensions.
+- `semantic.process`: query-time failures counted by the process that answered. No row holds them, so only that process reports them. The MCP server is long-running, so its count is meaningful. A CLI call is not.
+
+`agent-memory stats --probe` makes one call to the configured provider with a fixed string and writes no row. It is the only diagnostic that calls the provider. The MCP `mem_stats` tool reports the same status without the probe.
 
 ## Configuration
 
@@ -323,7 +332,7 @@ These commands are CLI-only. The MCP server does not expose them, because an MCP
 
 Stop every hook and MCP server that uses the database before `restore --replace`. A process that already has the old file open keeps writing to the moved-aside copy.
 
-Compaction, which would drop vectors or old text while keeping summaries, is not implemented. No diagnostics command has been added yet. `stats` and the dry runs above are the only inspection tools.
+Compaction, which would drop vectors or old text while keeping summaries, is not implemented. `stats` reports the semantic retrieval status (see the semantic search section), and the dry runs above show what a lifecycle command would change.
 
 ## Security and operational notes
 

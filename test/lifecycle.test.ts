@@ -400,7 +400,7 @@ test('a backup verifies and restores into a clean path with the same counts', as
     store.close();
 
     const summary = verifyDatabaseFile(backup);
-    assert.deepEqual(summary, { integrity: 'ok', schemaVersion: 5, sessions: 2, observations: 4 });
+    assert.deepEqual(summary, { integrity: 'ok', schemaVersion: 6, sessions: 2, observations: 4 });
 
     const target = join(base, 'restored.db');
     assert.deepEqual(restoreDatabaseFile(backup, target, { replace: false }), { movedAside: [] });
