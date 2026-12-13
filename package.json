@@ -61,6 +61,7 @@
     "typescript": "^5.8.3"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@agentic-sdlc-kit/contracts": "^2.0.0"
   }
 }
