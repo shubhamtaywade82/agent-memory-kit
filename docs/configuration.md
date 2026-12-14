@@ -97,7 +97,9 @@ binds the UUID to the repository's fingerprint in `~/.local/share/agent-memory-k
 | `agent-memory init` | Writes a new marker, binds it, creates an empty store. Refuses if a marker exists. |
 | `agent-memory reinit` | For a fork or copy: writes a new id into the marker, binds it, creates an empty store. The old id, its binding and its database are not touched, and no record is copied. |
 | `agent-memory rebind` | Binds this checkout to the existing id in its marker, for a moved or re-cloned repository whose fingerprint changed. Asks you to type `rebind` in an interactive terminal; refuses without one, so an agent's shell tool cannot answer for you. |
-| `agent-memory migrate-identity --dry-run [--legacy-db PATH]` | Reads the old repository-local database read-only and reports what would move to this project. Writes nothing. |
+| `agent-memory migrate-identity [--dry-run] [--legacy-db PATH] [--map ID]...` | Dry run, the default. Reads the old repository-local database read-only and reports what would move to this project and whether `--apply` would go ahead. Writes nothing. |
+| `agent-memory migrate-identity --apply [--legacy-db PATH] [--map ID]... [--replace-empty-destination]` | Builds this project's store from the old file. The old file is only read. See [Moving from path-based projects](#moving-from-path-based-projects). |
+| `agent-memory migrate-identity --rollback [--apply]` | Sets aside the store a migration made, so you can start again from the old file. Dry run unless `--apply`. |
 
 The first time a hook, the MCP server or the CLI meets a committed marker that is not bound on this machine (a fresh
 clone), it binds it. After that:
@@ -122,12 +124,40 @@ Earlier versions kept each project's memory in `<checkout>/.agent-memory/memory.
 value of `AGENT_MEMORY_PROJECT_ID`) as the project id. This version does not read that file. It is left in place,
 unchanged, and its memory is not visible under the new id until it is migrated.
 
-1. Run `agent-memory init` in the checkout and commit `.amk-project.json`.
-2. Run `agent-memory migrate-identity --dry-run`. It prints, per legacy project id, the session and observation
+1. Run `agent-memory init` in the checkout and commit `.amk-project.json`. Close every agent that uses this
+   project before step 3.
+2. Run `agent-memory migrate-identity` (a dry run). It prints, per legacy project id, the session and observation
    counts and whether those rows would move to this project (the id equals this checkout's path or a path the
-   binding has seen) or stay where they are. It opens the old file with SQLite's immutable flag, so not even a
-   `-wal` or `-shm` file is created, and it refuses if a non-empty `-wal` holds changes the main file lacks.
-3. The step that copies the rows is not in this version. Keep the old file until it is.
+   binding has seen) or stay where they are, and the reasons `--apply` would refuse. It opens the old file with
+   SQLite's immutable flag, so not even a `-wal` or `-shm` file is created, and it refuses if a non-empty `-wal`
+   holds changes the main file lacks.
+3. Run `agent-memory migrate-identity --apply`. Because `init` already created an empty store, add
+   `--replace-empty-destination`; that flag only ever sets aside a store with no records (it is moved to
+   `~/.local/share/agent-memory-kit/discarded/`, not deleted). A store that holds any record is never replaced.
+
+What `--apply` does, in order:
+
+- Takes `projects/<id>.db.migrate.lock`. A second run waits for nothing: it is refused while the first is alive.
+- Chooses the legacy ids. With no `--map`, exactly one id must name this checkout; two or more are ambiguous and the
+  run stops. `--map ID` (repeatable) names exactly which legacy ids move. An id is refused if it is another
+  project's UUID, a path whose marker names another project, a path another binding has been opened from, or one
+  whose rows an earlier migration from the same file already moved into another project.
+- Copies the old file to `backups/<id>/legacy-<time>.db` and checks the copy (same SHA-256, `integrity_check`).
+- Builds the new store under a temporary name beside the destination: upgrades the copy to the current schema,
+  removes every other project's rows, re-keys the chosen ids to this project, rebuilds full-text search and
+  vacuums, so no other project's text survives in free pages.
+- Verifies the new store through a fresh connection: per-table counts, a hash of every moved row, no orphaned
+  observations, no rows from another project, `integrity_check` and the full-text index check. Any difference stops
+  the run, and nothing is linked.
+- Records the run in `identity-migrations.json`, then links the new store into place. A store that appeared at the
+  destination meanwhile is never overwritten.
+
+The old file is never written. A run that is interrupted leaves the destination either absent or complete; running
+`--apply` again finishes or restarts it, and a completed run is a no-op. `--rollback --apply` moves the migrated
+store to `discarded/` (only while it is unchanged since the migration), so you can migrate again.
+
+The backup holds the same text as the old file, unredacted where the old file was. Both stay on disk until you
+delete them.
 
 ## Database states
 
