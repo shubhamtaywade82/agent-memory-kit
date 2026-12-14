@@ -1,0 +1,191 @@
+{
+  "verification": "live",
+  "recordedAt": "2026-12-13T21:11:59.753Z",
+  "corpus": {
+    "version": 1,
+    "sha256": "a8eea13bd10b3edd7cde72f25e59d9b246c19fef5bec8d5962950b1bcea0f182",
+    "cases": 4
+  },
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "cpus": 4,
+    "node": "v22.23.5"
+  },
+  "endpoint": "http://127.0.0.1:11434",
+  "checks": [
+    {
+      "name": "compatibility: Ollama answers, and both models are pulled with digests recorded",
+      "verification": "live",
+      "status": "pass",
+      "durationMs": 33,
+      "metrics": {
+        "ollamaVersion": "0.40.22",
+        "chatModel": {
+          "name": "qwen2.5:1.5b",
+          "digest": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+          "size": 986061892,
+          "family": "qwen2",
+          "parameterSize": "1.5B",
+          "quantization": "Q4_K_M"
+        },
+        "embedModel": {
+          "name": "nomic-embed-text",
+          "digest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+          "size": 274302450,
+          "family": "nomic-bert",
+          "parameterSize": "137M",
+          "quantization": "F16"
+        }
+      }
+    },
+    {
+      "name": "embedding: vectors are finite, have one dimension, and the latency is recorded",
+      "verification": "live",
+      "status": "pass",
+      "durationMs": 263,
+      "metrics": {
+        "dimension": 768,
+        "embeddings": 5,
+        "latencyMs": {
+          "median": 44,
+          "max": 83
+        }
+      }
+    },
+    {
+      "name": "embedding: a related pair is closer than unrelated text",
+      "verification": "live",
+      "status": "pass",
+      "durationMs": 147,
+      "metrics": {
+        "cosineDistance": {
+          "related": 0.162,
+          "unrelated": 0.649,
+          "unrelatedSecond": 0.618
+        }
+      }
+    },
+    {
+      "name": "chat: each corpus event compresses to a draft, and the type is recorded against the expectation",
+      "verification": "live",
+      "status": "recorded",
+      "durationMs": 58344,
+      "metrics": {
+        "events": 9,
+        "valid": 9,
+        "typeMatches": 5,
+        "latencyMs": {
+          "median": 6054,
+          "max": 8317
+        },
+        "errors": []
+      }
+    },
+    {
+      "name": "chat: summaries keep the evidence the corpus expects",
+      "verification": "live",
+      "status": "recorded",
+      "durationMs": 24895,
+      "metrics": {
+        "cases": 4,
+        "meanEvidenceCoverage": 0,
+        "emptySummaries": 4,
+        "errors": 0,
+        "latencyMs": {
+          "median": 6286,
+          "max": 7582
+        },
+        "perCase": [
+          {
+            "id": "tax-rounding",
+            "observations": 3,
+            "mentioned": 0,
+            "expectedTerms": 2,
+            "filesMentioned": 0,
+            "expectedFiles": 1,
+            "empty": true,
+            "leaked": 0
+          },
+          {
+            "id": "webhook-secret",
+            "observations": 2,
+            "mentioned": 0,
+            "expectedTerms": 1,
+            "filesMentioned": 0,
+            "expectedFiles": 0,
+            "empty": true,
+            "leaked": 0
+          },
+          {
+            "id": "price-cache",
+            "observations": 2,
+            "mentioned": 0,
+            "expectedTerms": 2,
+            "filesMentioned": 0,
+            "expectedFiles": 1,
+            "empty": true,
+            "leaked": 0
+          },
+          {
+            "id": "checkout-flaky",
+            "observations": 2,
+            "mentioned": 0,
+            "expectedTerms": 2,
+            "filesMentioned": 0,
+            "expectedFiles": 1,
+            "empty": true,
+            "leaked": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "fallback: an unknown chat model is refused by the compressor, and the service falls back without failing",
+      "verification": "live",
+      "status": "pass",
+      "durationMs": 14,
+      "metrics": {
+        "compressorError": "Compressor request failed (404): {\"error\":{\"message\":\"model 'amk-011-missing-chat-model:0b' not found\",\"type\":\"not_found_error\",\"param\":null,\"code\":null}}\n",
+        "fallbackType": "change",
+        "fallbackSummaryRequest": "Fix the tax rounding"
+      }
+    },
+    {
+      "name": "fallback: an unknown embedding model is recorded as a failure, and keyword search still answers",
+      "verification": "live",
+      "status": "pass",
+      "durationMs": 8,
+      "metrics": {
+        "recordedFailure": "Ollama embedding failed (404): {\"error\":\"model 'amk-011-missing-embed-model' not found\"}"
+      }
+    },
+    {
+      "name": "end to end: redaction, live compression and embeddings, and a semantic query with no shared keyword",
+      "verification": "live",
+      "status": "pass",
+      "durationMs": 391721,
+      "metrics": {
+        "health": {
+          "status": "ok",
+          "stored": 5,
+          "failed": 0,
+          "observations": 5
+        },
+        "secretLeaked": false,
+        "recordLatencyMs": {
+          "median": 5085,
+          "max": 9884
+        },
+        "semanticQuery": {
+          "query": "money amounts off by a cent",
+          "topTitle": "Update Invoice Calculation to Remove Tax Rounding",
+          "sources": [
+            "vector"
+          ],
+          "score": 0.0164
+        }
+      }
+    }
+  ]
+}

@@ -217,7 +217,7 @@ A failed embedding is kept on the observation it belonged to: its error (redacte
 - `semantic.warnings`: vectors that search cannot use, because they belong to another model, have no model tag, or mix dimensions.
 - `semantic.process`: query-time failures counted by the process that answered. No row holds them, so only that process reports them. The MCP server is long-running, so its count is meaningful. A CLI call is not.
 
-`agent-memory stats --probe` makes one call to the configured provider with a fixed string and writes no row. It is the only diagnostic that calls the provider. The MCP `mem_stats` tool reports the same status without the probe.
+`agent-memory stats --probe` makes one call to the configured provider with a fixed string and writes no row. It is the only diagnostic that calls the provider. The MCP `mem_stats` tool reports the same status without the probe. Live checks against a real local Ollama, and their latest recorded results, are in [docs/provider-verification.md](docs/provider-verification.md).
 
 ## Configuration
 
@@ -353,6 +353,7 @@ Not yet implemented: a background worker/queue, browser viewer, timeline tool, r
 ## Documentation
 
 - [docs/PROTOTYPE_AUDIT.md](docs/PROTOTYPE_AUDIT.md): baseline audit, verified behaviour and open defects. Read it before using the kit with sensitive prompts.
+- [docs/provider-verification.md](docs/provider-verification.md): how the optional Ollama providers are verified live (`npm run test:live`), the latest recorded run, and its findings.
 - [docs/architecture.md](docs/architecture.md): design goals, data model, capture and search paths.
 - [docs/adding-a-host.md](docs/adding-a-host.md): how to add a host, the generic MCP template, and the conformance rules.
 - [docs/INTEGRATION.md](docs/INTEGRATION.md): standalone and Agentic SDLC Kit integration modes, and the dependency contract.
