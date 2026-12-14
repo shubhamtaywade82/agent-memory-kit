@@ -36,3 +36,25 @@ jobs:
         run: npm test
       - name: Package contents
         run: npm pack --dry-run
+
+  # Paths, file modes, locks and process signals differ on Windows, so the full suite runs there as well. Cases that
+  # only apply to POSIX skip themselves and say why.
+  windows:
+    name: test (windows, node ${{ matrix.node }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.16', '24']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup Node ${{ matrix.node }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install from lockfile
+        run: npm ci
+      - name: Test
+        run: npm test
