@@ -54,5 +54,11 @@ export function openProjectMemory(options: OpenProjectOptions): OpenedProject {
     warn,
     heldLock,
   };
-  return { identity, memory: createMemory(factoryOptions) };
+  try {
+    return { identity, memory: createMemory(factoryOptions) };
+  } catch (error) {
+    // The store releases the lock when it fails or closes; this covers a failure before or after it opens.
+    heldLock.release();
+    throw error;
+  }
 }
