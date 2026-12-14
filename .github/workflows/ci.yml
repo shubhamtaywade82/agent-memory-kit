@@ -36,3 +36,24 @@ jobs:
         run: npm test
       - name: Package contents
         run: npm pack --dry-run
+
+  # The project lock and backup privacy differ by operating system. On Windows the lock is SQLite's LockFileEx lock
+  # and a backup is private only when its access rules are restricted to the current user; these two test files check
+  # both against the real system (the POSIX-only cases skip). The full suite runs on Linux above.
+  windows-lock-and-privacy:
+    name: lock and backup privacy (windows, node 22.16)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup Node 22.16
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.16'
+      - name: Install from lockfile
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Lock and backup privacy tests
+        run: node --test dist/test/project-lock.test.js dist/test/private-file.test.js
