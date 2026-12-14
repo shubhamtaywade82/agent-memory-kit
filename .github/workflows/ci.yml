@@ -41,13 +41,12 @@ jobs:
       - name: Package contents
         run: npm pack --dry-run
 
-  # The project lock, backup privacy and the identity migration differ by operating system. On Windows the lock is
-  # SQLite's LockFileEx lock, a backup is private only when its access rules are restricted to the current user, and
-  # moves use hard links. Every identity, migration, lock, privacy and store-lifecycle test runs here (POSIX-only
-  # cases skip). The host-integration tests are not run on Windows yet: four of them fail there on main, reporting a
-  # fresh install as "stale"; that is tracked as its own fix, outside this job.
+  # The project lock, backup privacy, the identity migration and the host integrations differ by operating system. On
+  # Windows the lock is SQLite's LockFileEx lock, a backup is private only when its access rules are restricted to the
+  # current user, moves use hard links, and config paths use backslashes. The full suite runs here (POSIX-only cases
+  # skip and say why).
   windows:
-    name: identity and migration (windows, node ${{ matrix.node }})
+    name: test (windows, node ${{ matrix.node }})
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
@@ -63,18 +62,5 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Install from lockfile
         run: npm ci
-      - name: Build
-        run: npm run build
-      - name: Identity, migration, lock, privacy and store tests
-        run: >-
-          node --test
-          dist/test/identity-data-migration.test.js
-          dist/test/security-identity-migration.test.js
-          dist/test/migration-fixtures.test.js
-          dist/test/project-lock.test.js
-          dist/test/private-file.test.js
-          dist/test/project-identity.test.js
-          dist/test/security-identity.test.js
-          dist/test/security-fork-isolation.test.js
-          dist/test/security-store-lifecycle.test.js
-          dist/test/security-isolation.test.js
+      - name: Test
+        run: npm test

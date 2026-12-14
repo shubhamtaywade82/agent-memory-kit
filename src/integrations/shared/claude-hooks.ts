@@ -17,6 +17,28 @@ export function claudeHookScriptPath(): string {
   return fileURLToPath(new URL('../../adapters/claude-code-hook.js', import.meta.url));
 }
 
+/** The hook command: the Node binary and the hook script, each quoted as a JSON string. */
+export function claudeHookCommand(execPath: string, scriptPath: string): string {
+  return `${JSON.stringify(execPath)} ${JSON.stringify(scriptPath)}`;
+}
+
+/**
+ * Whether a settings entry runs the hook script at scriptPath. Each command is read as the string it is, not as its
+ * JSON text, and must hold the script path quoted exactly as `claudeHookCommand` quotes it. Matching on the JSON text
+ * of the entry escaped Windows backslashes twice, so a fresh install read as stale; matching on an unquoted path also
+ * accepted a script in a longer path or a renamed copy beside it.
+ */
+export function hookEntryRunsScript(entry: unknown, scriptPath: string): boolean {
+  if (typeof entry !== 'object' || entry === null) return false;
+  const hooks = (entry as { hooks?: unknown }).hooks;
+  if (!Array.isArray(hooks)) return false;
+  const quoted = JSON.stringify(scriptPath);
+  return hooks.some((hook) => {
+    const command = typeof hook === 'object' && hook !== null ? (hook as { command?: unknown }).command : undefined;
+    return typeof command === 'string' && command.includes(quoted);
+  });
+}
+
 export function claudeSettingsPath(root: string): string {
   return join(root, '.claude', 'settings.local.json');
 }
@@ -34,7 +56,7 @@ export function planClaudeCodeHooks(root: string): PlannedWrite {
   const settings = readConfigObject(path);
   const existingHooks = objectAt(settings, 'hooks', path);
   const hookPath = claudeHookScriptPath();
-  const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(hookPath)}`;
+  const command = claudeHookCommand(process.execPath, hookPath);
   const hooks: JsonObject = { ...existingHooks };
   for (const name of CLAUDE_HOOK_EVENTS) {
     const existing = existingHooks[name];
@@ -89,11 +111,10 @@ export function claudeHookState(root: string): 'installed' | 'stale' | 'absent' 
   }
   const ownEntries = Object.values(hooks).flatMap((value) => (Array.isArray(value) ? value.filter(isOwnEntry) : []));
   if (ownEntries.length === 0) return 'absent';
-  // JSON.stringify escapes backslashes on Windows, so the needle is the escaped form of the path.
-  const needle = JSON.stringify(claudeHookScriptPath()).slice(1, -1);
+  const scriptPath = claudeHookScriptPath();
   const complete = CLAUDE_HOOK_EVENTS.every((event) => {
     const list = hooks[event];
-    return Array.isArray(list) && list.some((entry) => JSON.stringify(entry).includes(needle));
+    return Array.isArray(list) && list.some((entry) => hookEntryRunsScript(entry, scriptPath));
   });
   return complete ? 'installed' : 'stale';
 }
