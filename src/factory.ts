@@ -76,6 +76,16 @@ export function createMemory(options: CreateMemoryOptions & { databasePath: stri
   }
 
   const store = new MemoryStore(options.databasePath, { readOnly: options.readOnly === true, ...(options.heldLock ? { heldLock: options.heldLock } : {}) });
+  try {
+    return withProviders(store, configPath, warn);
+  } catch (error) {
+    // Close the store (and give back its project lock) rather than leave it open until the process exits.
+    store.close();
+    throw error;
+  }
+}
+
+function withProviders(store: MemoryStore, configPath: string, warn: (line: string) => void): MemoryService {
   const config = readUserConfig(configPath, warn);
 
   let compressor: ObservationCompressor = new RuleBasedCompressor();

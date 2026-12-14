@@ -15,7 +15,7 @@
 // Limits: advisory locks are only as good as the filesystem. On network filesystems (NFS, SMB/CIFS, some FUSE mounts)
 // they may be ignored or not shared between machines; keep the data root on a local disk.
 
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from 'node:fs';
+import { type BigIntStats, closeSync, constants, lstatSync, mkdirSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { MemoryError } from '../core/errors.js';
@@ -23,6 +23,11 @@ import { MemoryError } from '../core/errors.js';
 const POSIX = process.platform !== 'win32';
 
 export type LockMode = 'shared' | 'exclusive';
+
+/** For tests only: `afterCheck` runs between checking the lock file and SQLite opening it. */
+export interface AcquireOptions {
+  readonly afterCheck?: () => void;
+}
 
 export interface ProjectLock {
   readonly path: string;
@@ -50,29 +55,56 @@ function lockDirectory(path: string): void {
   }
 }
 
-/** Creates the lock file owner-only if it is missing, and refuses anything but our own plain file. */
-function prepareLockFile(path: string): void {
+/** Throws unless the lock file is our own plain, empty, owner-only file with a single name. */
+function checkLockFile(path: string, info: BigIntStats): void {
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n) {
+    throw new MemoryError('PROJECT_LOCKED', `${path} is not a plain file with a single name, so the project lock cannot be trusted. Nothing was changed.`);
+  }
+  if (POSIX && (Number(info.uid) !== process.getuid?.() || (Number(info.mode) & 0o077) !== 0)) {
+    throw new MemoryError('PROJECT_LOCKED', `${path} must be owned by you and not accessible to others. Nothing was changed.`);
+  }
+  if (info.size !== 0n) {
+    throw new MemoryError('PROJECT_LOCKED', `${path} is not empty, so it is not a lock file this kit made. Inspect it; nothing was changed.`);
+  }
+}
+
+/**
+ * Creates the lock file owner-only if it is missing, refuses anything but our own plain file, and returns what was
+ * checked. An existing lock file is only looked at, never opened: on POSIX, closing any descriptor of a file drops
+ * every lock this process holds on it, so opening and closing it here would silently drop a lock that another store
+ * in this process already holds. Only a file this call creates is opened, and nothing can hold a lock on it yet.
+ */
+function prepareLockFile(path: string): BigIntStats {
   lockDirectory(path);
-  const flags = constants.O_RDWR | constants.O_CREAT | (POSIX ? constants.O_NOFOLLOW : 0);
-  let fd: number;
   try {
-    fd = openSync(path, flags, 0o600);
+    closeSync(openSync(path, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | (POSIX ? constants.O_NOFOLLOW : 0), 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw new MemoryError('PROJECT_LOCKED', `${path} could not be created as a lock file (${(error as NodeJS.ErrnoException).code ?? 'error'}). Nothing was changed.`, { cause: error });
+    }
+  }
+  let info: BigIntStats;
+  try {
+    info = lstatSync(path, { bigint: true });
   } catch (error) {
     throw new MemoryError('PROJECT_LOCKED', `${path} could not be opened as a lock file (${(error as NodeJS.ErrnoException).code ?? 'error'}). Nothing was changed.`, { cause: error });
   }
+  checkLockFile(path, info);
+  return info;
+}
+
+/**
+ * After SQLite has opened and locked the file by its path, checks that the path still names the file that was
+ * checked. SQLite opens by path, so a file swapped in between would be locked instead; that is refused. The folder
+ * is owner-only, so only this user could swap it. A swap and swap back between the two checks is not detected.
+ */
+function sameLockFile(path: string, checked: BigIntStats): boolean {
   try {
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1) {
-      throw new MemoryError('PROJECT_LOCKED', `${path} is not a plain file with a single name, so the project lock cannot be trusted. Nothing was changed.`);
-    }
-    if (POSIX && (info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)) {
-      throw new MemoryError('PROJECT_LOCKED', `${path} must be owned by you and not accessible to others. Nothing was changed.`);
-    }
-    if (info.size !== 0) {
-      throw new MemoryError('PROJECT_LOCKED', `${path} is not empty, so it is not a lock file this kit made. Inspect it; nothing was changed.`);
-    }
-  } finally {
-    closeSync(fd);
+    const now = lstatSync(path, { bigint: true });
+    checkLockFile(path, now);
+    return now.dev === checked.dev && now.ino === checked.ino;
+  } catch {
+    return false;
   }
 }
 
@@ -91,9 +123,10 @@ function busyMessage(mode: LockMode, path: string): string {
  * Takes the project lock without waiting. Throws PROJECT_LOCKED if another process holds a conflicting lock, or if the
  * lock file is not our own plain, empty, owner-only file.
  */
-export function acquireProjectLock(databasePath: string, mode: LockMode): ProjectLock {
+export function acquireProjectLock(databasePath: string, mode: LockMode, options: AcquireOptions = {}): ProjectLock {
   const path = projectLockPath(databasePath);
-  prepareLockFile(path);
+  const checked = prepareLockFile(path);
+  options.afterCheck?.();
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA busy_timeout = 0');
@@ -109,6 +142,11 @@ export function acquireProjectLock(databasePath: string, mode: LockMode): Projec
     try { db.close(); } catch { /* already closed */ }
     if (isBusy(error)) throw new MemoryError('PROJECT_LOCKED', busyMessage(mode, path), { cause: error });
     throw new MemoryError('PROJECT_LOCKED', `${path} could not be locked (${error instanceof Error ? error.message : String(error)}). Nothing was changed.`, { cause: error });
+  }
+  if (!sameLockFile(path, checked)) {
+    try { db.exec('ROLLBACK'); } catch { /* the transaction may already be gone */ }
+    db.close();
+    throw new MemoryError('PROJECT_LOCKED', `${path} changed while it was being locked (it was replaced by another file), so the project lock cannot be trusted. Neither file was removed; nothing was changed.`);
   }
   let held = true;
   return {

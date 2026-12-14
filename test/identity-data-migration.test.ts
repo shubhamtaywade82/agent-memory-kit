@@ -370,9 +370,9 @@ test('rows already moved into one project, or keyed by another project\'s id, ca
 });
 
 test('every older schema version is upgraded in the copy only, with malformed rows kept in quarantine and verified', async () => {
-  // Versions 0 to 3 are built from the SQL fixtures (as the builds of those versions left them), not from the
-  // migration code under test; the current version is covered by every other test here. No fixture exists for v4.
-  for (const version of [0, 1, 2, 3] as const) {
+  // Versions 0 to 4 are built from the SQL fixtures (as the builds of those versions left them), not from the
+  // migration code under test; the current version is covered by every other test here.
+  for (const version of [0, 1, 2, 3, 4] as const) {
     const ws = scratch(`amk-mig-v${version}-`);
     try {
       const home = join(ws.dir, 'home');
@@ -383,6 +383,7 @@ test('every older schema version is upgraded in the copy only, with malformed ro
       db.exec(readFileSync(join(FIXTURES, 'seed-v1.sql'), 'utf8'));
       if (version >= 2) db.exec(readFileSync(join(FIXTURES, 'step-v2.sql'), 'utf8'));
       if (version >= 3) db.exec(readFileSync(join(FIXTURES, 'step-v3.sql'), 'utf8'));
+      if (version >= 4) db.exec(readFileSync(join(FIXTURES, 'step-v4.sql'), 'utf8'));
       db.exec(`PRAGMA user_version = ${version}`);
       db.close();
       const before = { sha: sha(legacy), stat: statSync(legacy) };
@@ -399,6 +400,16 @@ test('every older schema version is upgraded in the copy only, with malformed ro
       assert.equal((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, version);
       check.close();
       assert.equal(sha(report.backup.path), before.sha, `v${version}: the backup is not the legacy file`);
+      if (version === 4) {
+        // A v4 database already holds its quarantine. It moves as it was: nothing is quarantined a second time.
+        const moved = new DatabaseSync(report.destination.path, { readOnly: true });
+        try {
+          const times = moved.prepare('SELECT DISTINCT quarantined_at AS at FROM quarantine').all() as Array<{ at: string }>;
+          assert.deepEqual(times.map((row) => row.at), ['2026-12-08T15:00:00.000Z'], 'v4: migration 4 ran again on the copy');
+        } finally {
+          moved.close();
+        }
+      }
     } finally {
       ws.cleanup();
     }
@@ -908,6 +919,49 @@ test('rollback sets the migrated store aside and keeps the legacy file; it is re
     const storeBefore = sha(destination);
     assert.throws(() => rollbackIdentityMigration({ cwd: f.root, dataRoot: f.dataRoot, apply: true }), /has changed since the migration/);
     assert.equal(sha(destination), storeBefore);
+  } finally {
+    f.ws.cleanup();
+  }
+});
+
+test('a store that changes right after it is linked: the error says it was linked, the store is kept, and the next run refuses to continue', async () => {
+  const f = await fixture('amk-mig-post-link-');
+  try {
+    const legacyBefore = sha(f.legacy);
+    const destination = join(f.dataRoot, 'projects', `${f.projectId}.db`);
+    let error: Error | undefined;
+    try {
+      applyIdentityMigration({
+        cwd: f.root, dataRoot: f.dataRoot,
+        fault: (at) => {
+          if (at !== 'linked') return;
+          // Something writes to the store between the link and the final check.
+          const db = new DatabaseSync(destination);
+          db.exec(`INSERT INTO sessions(id, project_id, started_at, prompt) VALUES ('late', '${f.projectId}', '2026-12-14T00:00:00.000Z', 'late write')`);
+          db.close();
+        },
+      });
+    } catch (caught) {
+      error = caught as Error;
+    }
+    assert.ok(error, 'the run did not fail');
+    assert.match(error.message, /^MIGRATION_CONFLICT: /);
+    assert.doesNotMatch(error.message, /no store was linked/, 'the error says nothing was linked, but the store was linked');
+    assert.match(error.message, /was linked/);
+    assert.match(error.message, /nothing was deleted/i);
+    assert.ok(existsSync(destination), 'the linked store was removed');
+    assert.deepEqual(filesIn(join(f.dataRoot, 'projects')), [`${f.projectId}.db`], 'a staging file was left');
+    const entries = readLedger(f.dataRoot).entries;
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0]?.status, 'pending', 'the run must stay recorded as unfinished, so the next run inspects the store');
+    assert.equal(sha(f.legacy), legacyBefore, 'the legacy file changed');
+    assert.ok(existsSync(entries[0]?.backup ?? ''), 'the backup was removed');
+    assert.equal(lockIsFree(f), true, 'the failed run kept the lock');
+
+    const storeBefore = sha(destination);
+    assert.throws(() => applyIdentityMigration({ cwd: f.root, dataRoot: f.dataRoot }), /MIGRATION_CONFLICT: .*has changed since/);
+    assert.equal(sha(destination), storeBefore, 'the next run changed the store');
+    assert.equal(readLedger(f.dataRoot).entries[0]?.status, 'pending');
   } finally {
     f.ws.cleanup();
   }

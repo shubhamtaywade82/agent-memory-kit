@@ -183,6 +183,7 @@ Every step below keeps the old file as it was. Nothing in the kit deletes a back
 | `PROJECT_LOCKED` | Something has the project open: close every agent (hooks, MCP server) and any other migration, then run again. Do not delete `locks/<id>.lock`; it is empty and only the system's lock on it matters. |
 | `BACKUP_NOT_PRIVATE` | Make `backups/` and `discarded/` folders yours and not open to others (on Windows, check the folder's access rules), or move the data root off a filesystem that ignores modes. The kit does not change ownership for you. |
 | `MIGRATION_CONFLICT` naming the destination | Inspect the file it names. A store with records, a link or a damaged file is never replaced; move it yourself if it should go. |
+| `MIGRATION_CONFLICT`: the store "was linked, but it no longer matches" | Something wrote to the new store right after it was linked. It is kept as it is, with the backup, and the run stays recorded as unfinished, so `--apply` refuses to continue over it. Inspect the store; if it is wrong, move it aside yourself and run `--apply` again. |
 | The migrated store is wrong | `migrate-identity --rollback` shows what would happen; `--rollback --apply` moves the store to `discarded/` while it is unchanged since the migration. Then migrate again. |
 | The old file is gone or damaged | Roll back if needed, then `migrate-identity --apply --legacy-db ~/.local/share/agent-memory-kit/backups/<id>/legacy-<time>.db`. The backup has the same SHA-256 as the old file had. |
 
@@ -200,6 +201,11 @@ leaves no stale lock, and there is nothing to clean up by hand.
 - `migrate-identity --apply` and `--rollback --apply` hold it exclusively for the whole run.
 - A lock that cannot be taken at once fails at once with `PROJECT_LOCKED`; nothing waits and nothing is changed.
 - A lock file that is a link, is not empty, or (POSIX) is not yours or is open to others is refused, not repaired.
+- An existing lock file is only looked at, never opened by the kit itself: on POSIX, closing any handle to a file
+  drops every lock the process holds on it, so a second store opened in the same process would otherwise drop the
+  first one's lock. After SQLite has locked the file, the kit checks that the path still names the file it checked,
+  and refuses (`PROJECT_LOCKED`) if it was replaced in between.
+- If opening the project fails after the lock is taken, the lock is given back at once.
 - The dry runs take no lock and write nothing, so what they print is advice; `--apply` checks it all again under the
   lock.
 
@@ -236,6 +242,10 @@ Opening a database checks it before SQLite touches it. Every failure leaves the 
 | Older schema, read-only open (`AGENT_MEMORY_MCP_READ_ONLY=true`) | `MIGRATION_REQUIRED`; no migration runs |
 | Older schema, writable open | Every pending step runs in one transaction; a failure rolls all of them back (`MIGRATION_FAILED`) |
 | Newer schema than this build | Refused |
+
+This build writes schema 5. It upgrades every earlier schema the kit has written: 0 (before versioning), 1, 2, 3
+and 4. Each has a fixture in `test/fixtures/` written from that build, not from the upgrade code, and is tested both on
+open and through `migrate-identity`. A schema 4 store already holds its quarantine, so only step 5 runs on it.
 
 No backup copy is written before a migration, because the copy would keep text that a later migration redacts.
 A read-only open of a database in WAL mode may still create its `-wal` and `-shm` files; the database file itself
