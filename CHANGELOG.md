@@ -4,6 +4,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Security
+
+- A `.env` file in the working directory is no longer loaded. It could choose the database, the project, a provider and an API key for every hook and MCP server started in that repository. Memory-kit variables found there are named on stderr and ignored; values are never printed.
+- Model providers come only from the user configuration file `~/.config/agent-memory-kit/config.json`, which must be owned by the user and not writable by others. `MEMORY_LLM_ENABLED`, `MEMORY_LLM_BASE_URL`, `MEMORY_LLM_MODEL`, `MEMORY_LLM_API_KEY`, `MEMORY_EMBEDDINGS_ENABLED`, `OLLAMA_BASE_URL` and `MEMORY_EMBEDDING_MODEL` are ignored. Migration: docs/configuration.md. **Breaking** for setups that enabled providers through the environment.
+- Provider requests go through a guarded client: https (plain http for loopback only), no credentials or query in the URL, every resolved address checked at connect time against loopback, private, link-local and metadata ranges, redirects refused, a 4 MiB response cap. A key is read from the variable the configuration names with `apiKeyEnv` and sent only to that provider's origin. Errors carry the status code only, never the response body.
+- `AgentMemoryPort` is bound to one project. A `namespace` naming another project is refused with `PROJECT_SCOPE_DENIED` instead of returning that project's records. **Breaking** for callers that used `namespace` to read another project.
+- `MemoryStore.addObservation` refuses an observation whose session does not exist or belongs to another project.
+- `AgentMemoryPort.recall` returns `review_status: 'pending'` for every record. It used to return `accepted` for captured tool events that nobody reviewed. **Breaking** for callers that filter on `accepted`.
+
 ### Added
 
 - `agent-memory install <claude-code|cursor|antigravity|opencode>` registers the MCP server in each host's project config: `.mcp.json`, `.cursor/mcp.json`, `.agents/mcp_config.json` and `opencode.json`. The OpenCode entry follows the current schema at `https://opencode.ai/config.json`.

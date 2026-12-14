@@ -23,7 +23,7 @@ npm test
 - **Redaction** (`src/core/redaction.ts`): every new pattern needs a positive fixture and a negative fixture. Test the whole write path, not only the function.
 - **Storage** (`src/storage/`): a schema change needs a migration and a test that opens a database created by the previous version.
 - **Retrieval** (`src/core/memory-service.ts`): retrieved content is evidence. Do not add text that presents it as instructions.
-- **Network** (`src/providers/`): new outbound calls must be opt-in and documented in `.env.example`.
+- **Network** (`src/providers/`): new outbound calls must be opt-in, configured only through the user configuration file, made through `src/providers/secure-http.ts`, and documented in `docs/configuration.md`.
 
 ## Commits
 

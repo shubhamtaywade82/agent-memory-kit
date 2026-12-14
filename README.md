@@ -170,53 +170,47 @@ Recommended agent retrieval flow:
 3. Call `mem_get` only for selected IDs.
 4. Do not call `mem_get` for every search result. The entire purpose is progressive disclosure.
 
-## Optional local LLM compression
+## Optional model providers
 
-Default behavior uses `RuleBasedCompressor`. It has no model/network dependency. To use a local Ollama model through its OpenAI-compatible endpoint, add these variables to `.env`:
+Nothing leaves the machine by default: `RuleBasedCompressor` writes observations and SQLite FTS5 answers searches. To
+use an LLM for compression or Ollama embeddings for semantic search, name the providers in your user configuration
+file, `~/.config/agent-memory-kit/config.json`:
 
-```dotenv
-MEMORY_LLM_ENABLED=true
-MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1
-MEMORY_LLM_MODEL=qwen3.5:9b
+```json
+{
+  "version": 1,
+  "providers": {
+    "ollama-chat": { "baseUrl": "http://127.0.0.1:11434/v1" },
+    "ollama": { "baseUrl": "http://127.0.0.1:11434" }
+  },
+  "summarization": { "provider": "ollama-chat", "model": "qwen3.5:9b" },
+  "embeddings": { "provider": "ollama", "model": "nomic-embed-text" }
+}
 ```
 
-Pull the selected model in Ollama before enabling it. The compressor emits JSON observations with a strict schema and only receives the sanitized/truncated tool event. If a compression call fails or returns invalid JSON, the service falls back to the deterministic compressor.
+Pull the models in Ollama first. The compressor emits JSON observations with a strict schema and only receives the
+sanitized and truncated tool event; on any failure the service falls back to the deterministic compressor, and search
+falls back to FTS5. Search fuses keyword and vector rankings with reciprocal-rank fusion; the default maximum cosine
+distance is `0.85`, tunable through `maxDistance` in the TypeScript API.
 
-You can use another OpenAI-compatible provider by changing `MEMORY_LLM_BASE_URL`, `MEMORY_LLM_MODEL`, and optionally `MEMORY_LLM_API_KEY`. Remote model use should be considered an explicit data-sharing decision; review your organization's source-code and telemetry policies first.
-
-## Optional semantic search with Ollama
-
-Keyword search works out of the box. For semantic search, pull an embedding model and enable:
-
-```bash
-ollama pull nomic-embed-text
-```
-
-```dotenv
-MEMORY_EMBEDDINGS_ENABLED=true
-OLLAMA_BASE_URL=http://127.0.0.1:11434
-MEMORY_EMBEDDING_MODEL=nomic-embed-text
-```
-
-New observations receive embeddings. Search embeds the query, calculates cosine distance against the stored vectors, and fuses keyword/vector rankings using reciprocal-rank fusion. The default maximum cosine distance is `0.85`; tune `maxDistance` through the TypeScript API. When Ollama is unavailable, the service falls back to FTS5.
+A remote provider must use https and names the environment variable that holds its key with `apiKeyEnv`; the key is
+sent only to that provider's origin and redirects are refused. Remote model use is an explicit data-sharing decision;
+review your organization's source-code and telemetry policies first. See [docs/configuration.md](docs/configuration.md)
+for the full schema, the address rules and how to migrate from the old `MEMORY_LLM_*` variables.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust only what you need:
+agent-memory-kit never loads a `.env` file, so a repository cannot choose the database, the project, a provider or a
+key. Set these in your shell, a service unit, or the host's MCP server entry:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENT_MEMORY_DB` | `.agent-memory/memory.db` | SQLite database path |
-| `AGENT_MEMORY_PROJECT_ID` | current working directory | Logical project scope |
-| `MEMORY_LLM_ENABLED` | `false` | Explicitly enable LLM observation compression |
-| `MEMORY_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible chat endpoint |
-| `MEMORY_LLM_MODEL` | `qwen3.5:9b` | Compression model |
-| `MEMORY_LLM_API_KEY` | unset | Optional provider key |
-| `MEMORY_EMBEDDINGS_ENABLED` | `false` | Enable semantic search |
-| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama API base URL |
-| `MEMORY_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model |
+| `AGENT_MEMORY_PROJECT_ID` | git checkout root, else the working directory | Logical project scope |
+| `AGENT_MEMORY_MCP_READ_ONLY` | `false` | Hide and refuse the MCP write tools |
 
-The `.env` loader does not override environment variables already supplied by the process.
+`MEMORY_LLM_*`, `MEMORY_EMBEDDINGS_ENABLED`, `OLLAMA_BASE_URL` and `MEMORY_EMBEDDING_MODEL` are ignored; providers are
+configured only in the user configuration file above.
 
 ## Install as a reusable package in another repository
 

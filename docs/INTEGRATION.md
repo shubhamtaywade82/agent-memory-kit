@@ -19,7 +19,7 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
   - MCP: `agent-memory mcp` (stdio JSON-RPC; retrieval tools `mem_index`, `mem_search`, `mem_get`, `mem_stats`; write tools `mem_session_start`, `mem_record`, `mem_session_end`, disabled by `AGENT_MEMORY_MCP_READ_ONLY=true`).
   - Host registration: `agent-memory install <host> --project <path>`. Claude Code also installs lifecycle hooks. Per-host file formats, verification status and limits are in the README section "Other hosts".
 - **Storage.** One SQLite file. `AGENT_MEMORY_DB` sets its path. The default is `.agent-memory/memory.db` relative to the working directory.
-- **Configuration.** Environment variables, optionally from a `.env` file in the working directory. See `.env.example`. LLM compression and embeddings are off by default.
+- **Configuration.** Database and project from the process environment; model providers only from the user configuration file `~/.config/agent-memory-kit/config.json`. A `.env` file is never loaded. LLM compression and embeddings are off by default. See `docs/configuration.md`.
 - **Limits in standalone use.**
   - Session prompts are redacted before storage (F1). Rows written before that fix are not, so delete such a database before you use it with sensitive prompts.
   - Do not share one database across trust domains. Project scope is not authentication. The MCP server pins its project scope to its configuration (F4).
@@ -38,7 +38,7 @@ Agentic SDLC Kit consumes reusable parts of this project through its own package
 | Canonical engineering knowledge (`EngineeringMemoryEntry`) | Agentic SDLC Kit (`packages/core`, CLSE) |
 | Stable project identity | Agentic SDLC Kit (DR-4); not the working-directory path (F15) |
 | Redaction, token estimation, query normalisation, RRF, deterministic compression, cosine distance | This repository, ported into `packages/memory` |
-| Standalone MCP server, CLI, host installer, SQLite file, `.env` loader | This repository only. Not ported |
+| Standalone MCP server, CLI, host installer, SQLite file, user configuration loader | This repository only. Not ported |
 
 ### 2.2 Boundary
 
