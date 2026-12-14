@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installHost } from '../src/integrations/shared/install.js';
 import { doctor, hostStatus, installDetectedHosts, listHosts, uninstallHost } from '../src/integrations/manager.js';
+import { pointHooksAtAnotherCheckout } from './support/move-hooks.js';
 
 // HOST-002: the integration manager. Every test runs against a real temporary project; nothing is mocked.
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -118,7 +119,7 @@ test('reinstalling replaces a stale hook entry in place instead of appending a s
     installHost('claude-code', p.root);
     const file = join(p.root, '.claude', 'settings.local.json');
     // Simulate a moved checkout: the hook path now points under an older directory.
-    writeFileSync(file, readFileSync(file, 'utf8').replace(/adapters\/claude-code-hook\.js/g, 'old-checkout/adapters/claude-code-hook.js'));
+    pointHooksAtAnotherCheckout(file);
     assert.equal(hostStatus('claude-code', p.root).hooks, 'stale');
 
     installHost('claude-code', p.root);

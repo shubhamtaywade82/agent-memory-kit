@@ -10,6 +10,7 @@ import { GITIGNORE_BLOCK_END, GITIGNORE_BLOCK_START } from '../src/integrations/
 import { serverSpec } from '../src/integrations/shared/server-spec.js';
 import { installHost } from '../src/integrations/shared/install.js';
 import { doctor, hostStatus, uninstallHost } from '../src/integrations/manager.js';
+import { pointHooksAtAnotherCheckout } from './support/move-hooks.js';
 
 // HOST-003: every host is reached through one configuration contract. Claude Code owns two files (MCP entry and hooks).
 
@@ -116,7 +117,7 @@ test('a stale hook makes the host stale even when its MCP entry is current', () 
   try {
     installHost('claude-code', p.root);
     const file = join(p.root, '.claude', 'settings.local.json');
-    writeFileSync(file, readFileSync(file, 'utf8').replace(/dist\/src\/adapters\/claude-code-hook\.js/g, 'old/dist/src/adapters/claude-code-hook.js'));
+    pointHooksAtAnotherCheckout(file);
     const status = hostStatus('claude-code', p.root);
     assert.equal(status.state, 'stale');
     assert.equal(status.config, 'installed');
