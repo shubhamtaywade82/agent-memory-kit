@@ -134,15 +134,24 @@ unchanged, and its memory is not visible under the new id until it is migrated.
 3. Run `agent-memory migrate-identity --apply`. Because `init` already created an empty store, add
    `--replace-empty-destination`; that flag only ever sets aside a store with no records (it is moved to
    `~/.local/share/agent-memory-kit/discarded/`, not deleted). A store that holds any record is never replaced.
+   With or without the flag, a destination that is a symbolic link, has a second name (a hard link), is not a
+   SQLite store or fails `integrity_check` is refused and left as it is; inspect it yourself. `init` does not
+   look for an old database; the flag is the only way an empty store is set aside.
 
 What `--apply` does, in order:
 
-- Takes `projects/<id>.db.migrate.lock`. A second run waits for nothing: it is refused while the first is alive.
+- Takes the project lock exclusively (see [The project lock](#the-project-lock)) and holds it through the backup,
+  the build, the verification and the link. A second migration, a rollback, an agent (a hook or the MCP server) or
+  `init` on the same project is refused at once with `PROJECT_LOCKED`, and the run itself is refused if any of them
+  has the project open. Close every agent and run again.
 - Chooses the legacy ids. With no `--map`, exactly one id must name this checkout; two or more are ambiguous and the
   run stops. `--map ID` (repeatable) names exactly which legacy ids move. An id is refused if it is another
   project's UUID, a path whose marker names another project, a path another binding has been opened from, or one
   whose rows an earlier migration from the same file already moved into another project.
 - Copies the old file to `backups/<id>/legacy-<time>.db` and checks the copy (same SHA-256, `integrity_check`).
+  The backup is made private before a byte is written, and checked as it really is on disk (see
+  [Backup privacy](#backup-privacy)). It never replaces an existing file. If it cannot be made private, the run
+  stops with `BACKUP_NOT_PRIVATE` before anything else is written: no backup, no store, no ledger entry.
 - Builds the new store under a temporary name beside the destination: upgrades the copy to the current schema,
   removes every other project's rows, re-keys the chosen ids to this project, rebuilds full-text search and
   vacuums, so no other project's text survives in free pages.
@@ -156,8 +165,46 @@ The old file is never written. A run that is interrupted leaves the destination 
 `--apply` again finishes or restarts it, and a completed run is a no-op. `--rollback --apply` moves the migrated
 store to `discarded/` (only while it is unchanged since the migration), so you can migrate again.
 
+Setting aside an empty store, and a rollback, move a file under a new name and never over an existing one: the
+file is linked to its new name, which fails if that name exists (`MIGRATION_CONFLICT`), and only then removed
+from its old name. Nothing is deleted.
+
 The backup holds the same text as the old file, unredacted where the old file was. Both stay on disk until you
-delete them.
+delete them. The old file stays the recovery source: to rebuild the store from the backup instead, roll back and
+run `migrate-identity --apply --legacy-db <backup>`.
+
+### The project lock
+
+Each project has a lock file, `locks/<id>.lock` in the data root (`0600` in a `0700` folder on POSIX). It holds no
+data and is never deleted. The lock itself is held by the operating system through SQLite (`fcntl` locks on POSIX,
+`LockFileEx` on Windows), so it ends when its holder ends, however it ends: a crash, a kill or a closed terminal
+leaves no stale lock, and there is nothing to clean up by hand.
+
+- Agents (hooks and the MCP server) and `init` hold it shared while the store is open. Any number can share it.
+- `migrate-identity --apply` and `--rollback --apply` hold it exclusively for the whole run.
+- A lock that cannot be taken at once fails at once with `PROJECT_LOCKED`; nothing waits and nothing is changed.
+- A lock file that is a link, is not empty, or (POSIX) is not yours or is open to others is refused, not repaired.
+- The dry runs take no lock and write nothing, so what they print is advice; `--apply` checks it all again under the
+  lock.
+
+Limits: the lock is only as good as the filesystem's locking. On a network filesystem (NFS, SMB/CIFS, some FUSE
+mounts), locks may not work between machines, or at all; keep the data root on a local disk. An agent from a
+version older than this one does not take the lock; the migration also refuses a store whose `-wal` or `-shm` file
+shows it is open, but close old agents before migrating.
+
+### Backup privacy
+
+Backups and set-aside stores are readable by you alone, and this is checked on the file, not assumed:
+
+- POSIX: the file is created new (`O_EXCL`, never through a link) with mode `0600`, its mode is set again on the
+  open file, and its owner, mode, type and link count are read back before any data is written and again after.
+  Its folders are `0700` and yours; a folder of yours that is open to others is tightened; a link in place of a
+  folder is refused. A filesystem that ignores modes (FAT, many network mounts) fails the check.
+- Windows: inheritance is removed and the only access rule left is full control for your account (by SID), applied
+  while the file is still empty. The rules are read back; an inherited rule, a rule for anyone else or a deny rule
+  fails the check. This uses Windows PowerShell.
+- On any failure the file just created is removed and the run stops with `BACKUP_NOT_PRIVATE`. A file that already
+  has the backup's name is never opened, overwritten or removed.
 
 ## Database states
 
