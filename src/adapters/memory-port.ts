@@ -68,11 +68,14 @@ export class AgentMemoryPort implements MemoryPort {
     );
     // Defence in depth at the storage boundary: a row from another project is never returned.
     if (obs.some((o) => o.projectId !== projectId)) throw new ProjectScopeError();
+    // Every record is 'pending' (TH-4). Storage keeps no review state yet, and the fields that would hint at
+    // provenance (tool name, session id) are caller-controlled through mem_record and hooks, so a captured
+    // observation must never be presented as reviewed. Reviewed status needs durable review storage (DM-9).
     return obs.map((o) => ({
       id: String(o.id),
       summary: o.title + (o.narrative ? `\n${o.narrative}` : ''),
       created_at: o.createdAt,
-      review_status: 'accepted',
+      review_status: 'pending',
     }));
   }
 
