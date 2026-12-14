@@ -332,7 +332,7 @@ function requiredTables(version: number): string[] {
  * notices truncation on the first read of a missing page, so both would otherwise be opened, and an empty file would
  * be initialised over. Throws STORE_CORRUPT and never writes.
  */
-function inspectDatabaseFile(path: string): void {
+export function inspectDatabaseFile(path: string): void {
   const size = statSync(path).size;
   if (size === 0) {
     throw new MemoryError('STORE_CORRUPT', `${path} is an empty file, not an initialised memory database. It was left unchanged; inspect it and remove it to start a new store.`);

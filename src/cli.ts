@@ -23,7 +23,7 @@ function parseArgs(args: string[]): { positional: string[]; options: Record<stri
 }
 
 function help(): void {
-  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init                 create .amk-project.json, bind it on this machine, create an empty store\n  reinit               give this checkout a new project id and an empty store (for a fork)\n  rebind               bind this checkout to its marker's existing project (asks in the terminal)\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nProject and database:\n  The project is the id in .amk-project.json, bound to this repository on this machine.\n  Databases live under ~/.local/share/agent-memory-kit. AGENT_MEMORY_DB is ignored;\n  AGENT_MEMORY_PROJECT_ID and --project can only confirm the project, not choose it.\n\nModel providers (off by default):\n  ~/.config/agent-memory-kit/config.json (see docs/configuration.md). A repository .env and MEMORY_LLM_* variables are ignored.\n`);
+  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init                 create .amk-project.json, bind it on this machine, create an empty store\n  reinit               give this checkout a new project id and an empty store (for a fork)\n  rebind               bind this checkout to its marker's existing project (asks in the terminal)\n  migrate-identity --dry-run [--legacy-db PATH]   show what moving .agent-memory/memory.db to this project would do; writes nothing\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nProject and database:\n  The project is the id in .amk-project.json, bound to this repository on this machine.\n  Databases live under ~/.local/share/agent-memory-kit. AGENT_MEMORY_DB is ignored;\n  AGENT_MEMORY_PROJECT_ID and --project can only confirm the project, not choose it.\n\nModel providers (off by default):\n  ~/.config/agent-memory-kit/config.json (see docs/configuration.md). A repository .env and MEMORY_LLM_* variables are ignored.\n`);
 }
 
 function printInstallReport(report: InstallReport): void {
@@ -124,6 +124,16 @@ async function runIdentityCommand(command: 'init' | 'reinit' | 'rebind'): Promis
   if (command === 'reinit') process.stdout.write('The previous project id, its binding and its database were not changed.\n');
 }
 
+/** `migrate-identity --dry-run`: reports what the move to the R6 identity would do. The real move is not in this build. */
+async function runMigrateIdentity(options: Record<string, string>): Promise<void> {
+  if (options['dry-run'] !== 'true') {
+    throw new Error('migrate-identity runs only with --dry-run in this version. It reads the legacy database and writes nothing; moving the data is a separate step that is not available yet.');
+  }
+  const { planIdentityMigration } = await import('./identity/migrate.js');
+  const plan = planIdentityMigration({ cwd: process.cwd(), ...(options['legacy-db'] ? { legacyDatabase: options['legacy-db'] } : {}) });
+  process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+}
+
 async function main(): Promise<void> {
   const { positional, options } = parseArgs(process.argv.slice(2));
   const command = positional[0] ?? 'help';
@@ -135,6 +145,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'init' || command === 'reinit' || command === 'rebind') return runIdentityCommand(command);
+  if (command === 'migrate-identity') return runMigrateIdentity(options);
   // Loaded lazily: opening a project imports node:sqlite, which install and help never need.
   const { openProjectMemory } = await import('./runtime/open-project.js');
   const opened = openProjectMemory({
