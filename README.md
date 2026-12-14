@@ -73,7 +73,7 @@ node dist/src/cli.js get --ids 1
 node dist/src/cli.js stats
 ```
 
-By default, data is written to `.agent-memory/memory.db` in the current working directory. Project scoping defaults to the current working directory. Override with `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID`.
+Run `node dist/src/cli.js init` once in the repository and commit the `.amk-project.json` it writes. The project is the UUID in that file, bound on this machine to the repository; its database is `~/.local/share/agent-memory-kit/projects/<id>.db`. `AGENT_MEMORY_DB` is ignored and `AGENT_MEMORY_PROJECT_ID` can only confirm the project. A fork gets its own empty store with `reinit`. See [docs/configuration.md](docs/configuration.md#project-identity).
 
 ## Install Claude Code hooks
 
@@ -122,7 +122,7 @@ Running `uninstall` twice is safe: the second run reports that the host is not c
 Verification status:
 
 - **OpenCode:** the entry follows the current schema published at `https://opencode.ai/config.json` (`mcp.servers`, `type: "local"`, `command` array, `environment`). The capture plugin is typed against the V1 hook declarations of `@opencode-ai/plugin` 1.19.6 (`chat.message`, `tool.execute.after`), which the package ships. Nothing has run inside OpenCode yet. Failed tool calls are not captured, because the typed hook has no error field. OpenCode has no session-end hook, so its sessions get no summary. Each forwarded hook waits for the hook process, for up to 10 seconds, before the tool call continues. Tool output is cut to 8,000 characters.
-- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server receives `AGENT_MEMORY_PROJECT_ID` after registering. The hooks in `.agents/hooks.json` take their event names and payload fields from two independent readings of Google's documentation, not from verbatim quotes, and no run inside Antigravity has been recorded yet. Antigravity has no session-end event, so its sessions get no summary. Its `call_mcp_tool` meta-tool is recorded under that name, so the `mem_*` exclusion does not catch calls made through it.
+- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server starts in the workspace directory after registering, because the server finds its project from its working directory. The hooks in `.agents/hooks.json` take their event names and payload fields from two independent readings of Google's documentation, not from verbatim quotes, and no run inside Antigravity has been recorded yet. Antigravity has no session-end event, so its sessions get no summary. Its `call_mcp_tool` meta-tool is recorded under that name, so the `mem_*` exclusion does not catch calls made through it.
 - **Cursor and Claude Code:** the file formats come from earlier research and have not been re-checked against the current documentation.
 - **None of the four hosts** has been started against this server in CI. Confirm each one by asking the agent to call `mem_stats`.
 
@@ -144,11 +144,7 @@ Build the package and add a stdio MCP server entry to the agent's MCP configurat
   "mcpServers": {
     "agent-memory": {
       "command": "node",
-      "args": ["/absolute/path/to/agent-memory-kit/dist/src/mcp/server.js"],
-      "env": {
-        "AGENT_MEMORY_DB": "/absolute/path/to/project/.agent-memory/memory.db",
-        "AGENT_MEMORY_PROJECT_ID": "/absolute/path/to/project"
-      }
+      "args": ["/absolute/path/to/agent-memory-kit/dist/src/mcp/server.js"]
     }
   }
 }
@@ -205,8 +201,8 @@ key. Set these in your shell, a service unit, or the host's MCP server entry:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENT_MEMORY_DB` | `.agent-memory/memory.db` | SQLite database path |
-| `AGENT_MEMORY_PROJECT_ID` | git checkout root, else the working directory | Logical project scope |
+| `AGENT_MEMORY_DB` | (ignored) | Named on stderr. The database follows the project identity |
+| `AGENT_MEMORY_PROJECT_ID` | unset | Check only: must equal the project's UUID or checkout path, or the process stops with `IDENTITY_MISMATCH` |
 | `AGENT_MEMORY_MCP_READ_ONLY` | `false` | Hide and refuse the MCP write tools |
 
 `MEMORY_LLM_*`, `MEMORY_EMBEDDINGS_ENABLED`, `OLLAMA_BASE_URL` and `MEMORY_EMBEDDING_MODEL` are ignored; providers are
@@ -293,7 +289,7 @@ Each observation stores `type`, `title`, `narrative`, `facts`, `files`, `toolNam
 
 ## Security and operational notes
 
-- Memory is project-scoped, but the default database path is local to the current project. Set a distinct `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID` when running multiple projects or agents.
+- Memory is project-scoped. Each project has its own database under `~/.local/share/agent-memory-kit/projects/`, chosen by the committed marker and this machine's binding, never by the environment.
 - Common credential formats and `<private>...</private>` blocks are redacted before compression and persistence. This is defense-in-depth, not a guarantee that every secret format is detected.
 - Do not pass full source files or unbounded shell output into the API. Send concise tool summaries and file paths.
 - The default rule-based compressor sends no network requests. LLM compression and embeddings are disabled until explicitly enabled.

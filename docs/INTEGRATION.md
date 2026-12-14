@@ -15,11 +15,12 @@ Use this mode when a TypeScript project wants local agent memory without Agentic
 
 - **Entry points.**
   - Library: the exports in `src/index.ts` (`MemoryService`, `MemoryStore`, compressors, embedding provider, `AgentLifecycleAdapter`, redaction helpers, `estimateTokens`).
-  - CLI: `agent-memory` (`init`, `session-start`, `record`, `session-end`, `index`, `search`, `get`, `stats`, `mcp`, `install <claude-code|cursor|antigravity|opencode>`, `integrations list|status|doctor|install|uninstall`).
+  - CLI: `agent-memory` (`init`, `reinit`, `rebind`, `migrate-identity --dry-run`, `session-start`, `record`, `session-end`, `index`, `search`, `get`, `stats`, `mcp`, `install <claude-code|cursor|antigravity|opencode>`, `integrations list|status|doctor|install|uninstall`).
   - MCP: `agent-memory mcp` (stdio JSON-RPC; retrieval tools `mem_index`, `mem_search`, `mem_get`, `mem_stats`; write tools `mem_session_start`, `mem_record`, `mem_session_end`, disabled by `AGENT_MEMORY_MCP_READ_ONLY=true`).
   - Host registration: `agent-memory install <host> --project <path>`. Claude Code also installs lifecycle hooks. Per-host file formats, verification status and limits are in the README section "Other hosts".
-- **Storage.** One SQLite file. `AGENT_MEMORY_DB` sets its path. The default is `.agent-memory/memory.db` relative to the working directory.
-- **Configuration.** Database and project from the process environment; model providers only from the user configuration file `~/.config/agent-memory-kit/config.json`. A `.env` file is never loaded. LLM compression and embeddings are off by default. See `docs/configuration.md`.
+- **Storage.** One SQLite file per project, at `~/.local/share/agent-memory-kit/projects/<project id>.db`. `AGENT_MEMORY_DB` is ignored by the hooks, the MCP server and the CLI.
+- **Project identity.** The UUID in the committed `.amk-project.json`, bound per machine to the repository fingerprint. The MCP server resolves it from its working directory and the hooks from the payload's `cwd` (OpenCode: `directory`), so a host must start the server in the project. Installers write no project or database variables. `agent-memory init|reinit|rebind` manage it.
+- **Configuration.** Model providers only from the user configuration file `~/.config/agent-memory-kit/config.json`. A `.env` file is never loaded. LLM compression and embeddings are off by default. See `docs/configuration.md`.
 - **Limits in standalone use.**
   - Session prompts are redacted before storage (F1). Rows written before that fix are not, so delete such a database before you use it with sensitive prompts.
   - Do not share one database across trust domains. Project scope is not authentication. The MCP server pins its project scope to its configuration (F4).
