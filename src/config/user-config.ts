@@ -6,8 +6,8 @@
 // With no file, or an invalid one, there are no outbound calls.
 
 import { readFileSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
+import { userConfigPath } from './user-scope.js';
 import { parseProviderUrl, ProviderRequestError } from '../providers/secure-http.js';
 
 export interface ProviderEntry {
@@ -38,8 +38,9 @@ export class UserConfigError extends Error {
   }
 }
 
+/** The configuration file under the account's home (see user-scope.ts). HOME and other variables are not read. */
 export function defaultUserConfigPath(): string {
-  return join(homedir(), '.config', 'agent-memory-kit', 'config.json');
+  return userConfigPath();
 }
 
 const PROVIDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

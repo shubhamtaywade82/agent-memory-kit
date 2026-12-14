@@ -2,6 +2,15 @@
 
 import { createServer, type Server } from 'node:http';
 import { spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+/** `node --import` argument that points the spawned kit's user scope at AMK_TEST_USER_HOME. */
+export const USER_SCOPE_PRELOAD = pathToFileURL(fileURLToPath(new URL('./user-scope-preload.js', import.meta.url))).href;
+
+/** Arguments for spawning a kit entry point with the test user scope. */
+export function nodeArgs(script: string, ...rest: string[]): string[] {
+  return ['--import', USER_SCOPE_PRELOAD, script, ...rest];
+}
 
 export const DUMMY_CREDENTIAL = 'amk-test-dummy-credential-7f3a9c';
 
@@ -31,7 +40,7 @@ export async function startListener(respond?: (path: string) => { status: number
 
 export function runNode(script: string, options: { cwd: string; env: NodeJS.ProcessEnv; input: string }): Promise<{ status: number | null; stdout: string; stderr: string }> {
   return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [script], { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, nodeArgs(script), { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
@@ -42,9 +51,12 @@ export function runNode(script: string, options: { cwd: string; env: NodeJS.Proc
   });
 }
 
-/** An environment with no memory-kit settings and an empty home, so no real user configuration is read. */
+/**
+ * An environment with no memory-kit settings and `home` as the user scope (through the preload), so no real user
+ * configuration or data is read. HOME is set too; a test that sets a different HOME proves the kit ignores it.
+ */
 export function cleanEnv(home: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, AMK_TEST_USER_HOME: home };
   for (const key of Object.keys(env)) {
     if (/^(AGENT_MEMORY_|MEMORY_|OLLAMA_)/.test(key)) delete env[key];
   }
