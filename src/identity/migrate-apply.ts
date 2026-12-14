@@ -15,8 +15,8 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync,
-  realpathSync, renameSync, rmSync, writeSync,
+  chmodSync, constants, copyFileSync, existsSync, linkSync, readFileSync, readdirSync,
+  realpathSync, rmSync, unlinkSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +27,8 @@ import { putEntry, readLedger, type LedgerEntry } from './migration-ledger.js';
 import {
   countRecords, destinationProblems, legacyIdConflict, openImmutable, planIdentityMigration, storeInUse, type LegacyProjectCount,
 } from './migrate.js';
+import { acquireProjectLock } from './project-lock.js';
+import { copyToPrivateFile, defaultPrivacyPlatform, ensurePrivateDirectory, type PrivacyPlatform } from './private-file.js';
 import { resolveIdentity } from './resolve.js';
 
 const MODE_BITS_ENFORCED = process.platform !== 'win32';
@@ -43,6 +45,10 @@ export interface ApplyOptions {
   readonly replaceEmptyDestination?: boolean;
   /** Test seam: called at each stage, with the staging file once it exists. */
   readonly fault?: (stage: MigrationStage, context: { readonly stagingPath: string | null }) => void;
+  /** Test seam: the operating-system calls behind the backup's privacy, to simulate a filesystem that ignores modes. */
+  readonly privacy?: PrivacyPlatform;
+  /** Test seam: the time-and-random part of backup and discarded file names, to provoke a name collision. */
+  readonly stamp?: () => string;
 }
 
 export interface MovedCounts {
@@ -86,13 +92,8 @@ export function sha256File(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-function stamp(): string {
+function defaultStamp(): string {
   return `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`;
-}
-
-function ownerOnlyDirectory(path: string): void {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (MODE_BITS_ENFORCED) chmodSync(path, 0o700);
 }
 
 function copyOwnerOnly(from: string, to: string): void {
@@ -104,16 +105,6 @@ function removeStore(path: string): void {
   for (const suffix of ['', '-wal', '-shm', '-journal']) rmSync(`${path}${suffix}`, { force: true });
 }
 
-function processAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
 /** Staging files a run left next to `destination` (only ours: `<id>.db.migrating-*`). */
 function staleStagingFiles(destination: string): string[] {
   const prefix = `${basename(destination)}.migrating-`;
@@ -121,28 +112,19 @@ function staleStagingFiles(destination: string): string[] {
 }
 
 /**
- * One run per project at a time. A lock left by a process that is no longer running is stale: its staging files are
- * removed (they are ours, and never the destination's only name) and the lock is taken over.
+ * Moves `from` to `to` without ever replacing a file at `to`: a hard link (which fails if `to` exists), then removal of
+ * the old name. Interrupted between the two, both names point at the same bytes, so nothing is lost.
  */
-function acquireLock(destination: string): () => void {
-  const lock = `${destination}.migrate.lock`;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = openSync(lock, 'wx', 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      return () => rmSync(lock, { force: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const holder = Number.parseInt(readFileSync(lock, 'utf8'), 10);
-      if (processAlive(holder)) {
-        throw new MemoryError('MIGRATION_CONFLICT', `another migration of this project is running (process ${holder}). Nothing was changed.`);
-      }
-      for (const file of staleStagingFiles(destination)) removeStore(file);
-      rmSync(lock, { force: true });
+function moveWithoutOverwrite(from: string, to: string, what: string): void {
+  try {
+    linkSync(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new MemoryError('MIGRATION_CONFLICT', `${to} already exists, and ${what} is never moved over an existing file. Nothing was changed.`, { cause: error });
     }
+    throw error;
   }
-  throw new MemoryError('MIGRATION_CONFLICT', `could not take ${lock}. Nothing was changed.`);
+  unlinkSync(from);
 }
 
 function integrityOk(db: DatabaseSync): boolean {
@@ -261,27 +243,40 @@ function buildStaging(staging: string, selected: readonly string[], projectId: s
 /** `migrate-identity --apply`. See the invariants at the top of this file. */
 export function applyIdentityMigration(options: ApplyOptions): MigrationResult {
   const fault = options.fault ?? (() => {});
-  // A dry run first: same checks, same selection. It refuses a mismatched or forked checkout (IDENTITY_*), a
-  // missing, empty, damaged or foreign legacy file, and a legacy file with unwritten WAL content.
-  const plan = planIdentityMigration({
-    cwd: options.cwd,
-    ...(options.legacyDatabase ? { legacyDatabase: options.legacyDatabase } : {}),
-    ...(options.dataRoot ? { dataRoot: options.dataRoot } : {}),
-    ...(options.map ? { map: options.map } : {}),
-    replaceEmptyDestination: options.replaceEmptyDestination === true,
-  });
-  // Bind on first use, as any open of the project would; refuses the same states the dry run did.
-  const identity = resolveIdentity({ cwd: options.cwd, ...(options.dataRoot ? { dataRoot: options.dataRoot } : {}) });
-  const dataRoot = identity.dataRoot;
-  const projectId = identity.projectId;
-  const destination = identity.databasePath;
-  const legacyDatabase = realpathSync(plan.legacyDatabase);
-  const legacySha256 = sha256File(legacyDatabase);
-  ensureDataRoot(dataRoot);
-  const release = acquireLock(destination);
+  const privacy = options.privacy ?? defaultPrivacyPlatform;
+  const stamp = options.stamp ?? defaultStamp;
+  const dataRootOption = options.dataRoot ? { dataRoot: options.dataRoot } : {};
+  // Where this project's store lives (refuses a mismatched or forked checkout), without binding anything yet.
+  const located = resolveIdentity({ cwd: options.cwd, recordFirstUse: false, ...dataRootOption });
+  ensureDataRoot(located.dataRoot);
+  // The exclusive project lock comes before the destination is looked at, and is held until the run ends. It fails at
+  // once if another run, or any agent with this project's memory open, holds the lock (PROJECT_LOCKED).
+  const lock = acquireProjectLock(located.databasePath, 'exclusive');
   let staging: string | null = null;
   try {
     fault('locked', { stagingPath: null });
+    // Under the lock no other run is active, so staging files next to the destination are left over from a run that
+    // was interrupted. They are ours (never the destination's only name) and are removed.
+    for (const file of staleStagingFiles(located.databasePath)) removeStore(file);
+    // A dry run first: same checks, same selection. It refuses a missing, empty, damaged or foreign legacy file, and a
+    // legacy file with unwritten WAL content.
+    const plan = planIdentityMigration({
+      cwd: options.cwd,
+      ...(options.legacyDatabase ? { legacyDatabase: options.legacyDatabase } : {}),
+      ...dataRootOption,
+      ...(options.map ? { map: options.map } : {}),
+      replaceEmptyDestination: options.replaceEmptyDestination === true,
+    });
+    // Bind on first use, as any open of the project would; refuses the same states the dry run did.
+    const identity = resolveIdentity({ cwd: options.cwd, ...dataRootOption });
+    if (identity.databasePath !== located.databasePath) {
+      throw new MemoryError('MIGRATION_CONFLICT', `the project identity changed during the run (${located.databasePath} became ${identity.databasePath}). Nothing was changed.`);
+    }
+    const dataRoot = identity.dataRoot;
+    const projectId = identity.projectId;
+    const destination = identity.databasePath;
+    const legacyDatabase = realpathSync(plan.legacyDatabase);
+    const legacySha256 = sha256File(legacyDatabase);
     const ledger = readLedger(dataRoot);
     const selected = [...plan.apply.legacyProjectIds].sort();
     const sameIds = (entry: LedgerEntry) => [...entry.legacyProjectIds].sort().join('\0') === selected.join('\0');
@@ -321,11 +316,13 @@ export function applyIdentityMigration(options: ApplyOptions): MigrationResult {
     if (target.problems.length > 0) throw new MemoryError('MIGRATION_CONFLICT', `${target.problems.join('; ')}. Nothing was changed.`);
 
     // 4. A verified backup of the legacy database.
+    // The backup holds the legacy text as it was (unredacted where the old database was), so it is made private
+    // before a byte is written, checked on disk, and never written over an existing file (BACKUP_NOT_PRIVATE).
     const backupDirectory = join(dataRoot, 'backups', projectId);
-    ownerOnlyDirectory(join(dataRoot, 'backups'));
-    ownerOnlyDirectory(backupDirectory);
+    ensurePrivateDirectory(join(dataRoot, 'backups'), privacy);
+    ensurePrivateDirectory(backupDirectory, privacy);
     const backup = join(backupDirectory, `legacy-${stamp()}.db`);
-    copyOwnerOnly(legacyDatabase, backup);
+    copyToPrivateFile(legacyDatabase, backup, privacy);
     if (sha256File(backup) !== legacySha256) {
       rmSync(backup, { force: true });
       throw failed(`${legacyDatabase} changed while it was being backed up; close every agent that still uses it.`);
@@ -371,9 +368,9 @@ export function applyIdentityMigration(options: ApplyOptions): MigrationResult {
         // Only an empty store reaches here (destinationProblems refused the rest). It is moved, never deleted.
         const recheck = destinationProblems(destination, true);
         if (recheck.problems.length > 0) throw new MemoryError('MIGRATION_CONFLICT', `${recheck.problems.join('; ')}. Nothing was changed.`);
-        ownerOnlyDirectory(join(dataRoot, 'discarded'));
+        ensurePrivateDirectory(join(dataRoot, 'discarded'), privacy);
         setAside = join(dataRoot, 'discarded', `${projectId}-empty-${stamp()}.db`);
-        renameSync(destination, setAside);
+        moveWithoutOverwrite(destination, setAside, 'the empty store');
       }
       fault('set-aside', { stagingPath: staging });
       try {
@@ -411,7 +408,7 @@ export function applyIdentityMigration(options: ApplyOptions): MigrationResult {
     };
   } finally {
     if (staging) removeStore(staging);
-    release();
+    lock.release();
   }
 }
 
@@ -437,41 +434,47 @@ function resultFromEntry(entry: LedgerEntry, status: MigrationResult['status'], 
  * discarded folder. Refused when that store changed after the migration (memory was recorded into it), when it is in
  * use, or when neither the legacy database nor its backup still matches, so no memory is lost by a rollback.
  */
-export function rollbackIdentityMigration(options: { cwd: string; dataRoot?: string; apply: boolean }): RollbackResult {
+export function rollbackIdentityMigration(options: {
+  cwd: string; dataRoot?: string; apply: boolean; privacy?: PrivacyPlatform; stamp?: () => string;
+}): RollbackResult {
   const identity = resolveIdentity({ cwd: options.cwd, recordFirstUse: false, ...(options.dataRoot ? { dataRoot: options.dataRoot } : {}) });
-  const ledger = readLedger(identity.dataRoot);
-  const entry = [...ledger.entries].reverse().find((item) => item.status === 'complete' && item.projectId === identity.projectId);
-  if (!entry) throw new MemoryError('MIGRATION_CONFLICT', `project ${identity.projectId} has no completed identity migration to roll back. Nothing was changed.`);
-  if (!existsSync(entry.destination)) throw new MemoryError('MIGRATION_CONFLICT', `${entry.destination} no longer exists. Nothing was changed.`);
-  if (storeInUse(entry.destination)) throw new MemoryError('MIGRATION_CONFLICT', `${entry.destination} is in use; close every agent using this project first. Nothing was changed.`);
-  if (sha256File(entry.destination) !== entry.destinationSha256) {
-    throw new MemoryError('MIGRATION_CONFLICT', `${entry.destination} has changed since the migration (memory was recorded into it), so rolling back would discard that memory. Nothing was changed.`);
-  }
-  const sourceIntact = existsSync(entry.legacyDatabase) && sha256File(entry.legacyDatabase) === entry.legacySha256;
-  const backupIntact = existsSync(entry.backup) && sha256File(entry.backup) === entry.legacySha256;
-  if (!sourceIntact && !backupIntact) {
-    throw new MemoryError('MIGRATION_CONFLICT', `neither ${entry.legacyDatabase} nor its backup ${entry.backup} matches the migrated data any more, so the store is the only copy. Nothing was changed.`);
-  }
-  const discardedTo = join(identity.dataRoot, 'discarded', `${identity.projectId}-migrated-${stamp()}.db`);
-  if (options.apply) {
-    const release = acquireLock(entry.destination);
-    try {
-      ownerOnlyDirectory(join(identity.dataRoot, 'discarded'));
-      renameSync(entry.destination, discardedTo);
-      putEntry(identity.dataRoot, { ...entry, status: 'rolled-back', finishedAt: new Date().toISOString() });
-    } finally {
-      release();
+  const stamp = options.stamp ?? defaultStamp;
+  // A real rollback takes the exclusive project lock before it looks at the store, and holds it to the end. A dry run
+  // only reads, and takes no lock.
+  const lock = options.apply ? acquireProjectLock(identity.databasePath, 'exclusive') : null;
+  try {
+    const ledger = readLedger(identity.dataRoot);
+    const entry = [...ledger.entries].reverse().find((item) => item.status === 'complete' && item.projectId === identity.projectId);
+    if (!entry) throw new MemoryError('MIGRATION_CONFLICT', `project ${identity.projectId} has no completed identity migration to roll back. Nothing was changed.`);
+    if (!existsSync(entry.destination)) throw new MemoryError('MIGRATION_CONFLICT', `${entry.destination} no longer exists. Nothing was changed.`);
+    if (storeInUse(entry.destination)) throw new MemoryError('MIGRATION_CONFLICT', `${entry.destination} is in use; close every agent using this project first. Nothing was changed.`);
+    if (sha256File(entry.destination) !== entry.destinationSha256) {
+      throw new MemoryError('MIGRATION_CONFLICT', `${entry.destination} has changed since the migration (memory was recorded into it), so rolling back would discard that memory. Nothing was changed.`);
     }
+    const sourceIntact = existsSync(entry.legacyDatabase) && sha256File(entry.legacyDatabase) === entry.legacySha256;
+    const backupIntact = existsSync(entry.backup) && sha256File(entry.backup) === entry.legacySha256;
+    if (!sourceIntact && !backupIntact) {
+      throw new MemoryError('MIGRATION_CONFLICT', `neither ${entry.legacyDatabase} nor its backup ${entry.backup} matches the migrated data any more, so the store is the only copy. Nothing was changed.`);
+    }
+    const discardedTo = join(identity.dataRoot, 'discarded', `${identity.projectId}-migrated-${stamp()}.db`);
+    if (options.apply) {
+      // The discarded store holds the migrated memory, so its folder is private like the backups.
+      ensurePrivateDirectory(join(identity.dataRoot, 'discarded'), options.privacy ?? defaultPrivacyPlatform);
+      moveWithoutOverwrite(entry.destination, discardedTo, 'the migrated store');
+      putEntry(identity.dataRoot, { ...entry, status: 'rolled-back', finishedAt: new Date().toISOString() });
+    }
+    return {
+      rollback: true,
+      dryRun: !options.apply,
+      projectId: identity.projectId,
+      destination: entry.destination,
+      discardedTo,
+      legacyDatabase: entry.legacyDatabase,
+      sourceIntact,
+      backup: entry.backup,
+      backupIntact,
+    };
+  } finally {
+    lock?.release();
   }
-  return {
-    rollback: true,
-    dryRun: !options.apply,
-    projectId: identity.projectId,
-    destination: entry.destination,
-    discardedTo,
-    legacyDatabase: entry.legacyDatabase,
-    sourceIntact,
-    backup: entry.backup,
-    backupIntact,
-  };
 }

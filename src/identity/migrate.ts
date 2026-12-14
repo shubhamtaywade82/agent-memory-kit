@@ -7,7 +7,7 @@
 // run and, if not, why (an ambiguous mapping, an id that belongs to another project, a destination that already holds
 // memory). The move itself is in migrate-apply.ts.
 
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync, type Stats } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -157,16 +157,45 @@ export function selectLegacyIds(projects: readonly LegacyProjectCount[], map: re
 
 /** Problems with the destination store, which a migration never overwrites. */
 export function destinationProblems(path: string, replaceEmptyDestination: boolean): { records: number | null; problems: string[] } {
-  if (!existsSync(path)) return { records: null, problems: [] };
+  let info: Stats;
+  try {
+    info = lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { records: null, problems: [] };
+    throw error;
+  }
+  // Anything but our own plain file is ambiguous: a link could point at another store, a second name would keep the
+  // "set aside" store in place. It is reported, never moved.
+  if (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1) {
+    return { records: null, problems: [`${path} is not a plain file with a single name (a link, a directory or a hard-linked file); inspect it, a migration never moves it`] };
+  }
   if (storeInUse(path)) {
     return { records: null, problems: [`${path} is in use (it has -wal, -shm or -journal files); close every agent using this project first`] };
   }
-  const records = countRecords(path);
+  let records: number;
+  try {
+    records = countRecords(path);
+    if (records === 0 && !integrityOkAt(path)) throw new Error('integrity_check failed');
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { records: null, problems: [`${path} is damaged or not a memory store (${reason}); inspect it, a migration never moves it`] };
+  }
   if (records > 0) return { records, problems: [`${path} already holds ${records} record(s); a migration never overwrites or merges into an existing store`] };
   if (!replaceEmptyDestination) {
     return { records, problems: [`${path} exists and is empty (init created it); pass --replace-empty-destination to set it aside in the data root's discarded folder`] };
   }
   return { records, problems: [] };
+}
+
+/** PRAGMA integrity_check on a store opened read-only and immutable. */
+function integrityOkAt(path: string): boolean {
+  const db = openImmutable(path);
+  try {
+    const rows = db.prepare('PRAGMA integrity_check').all() as Array<Record<string, unknown>>;
+    return rows.length === 1 && Object.values(rows[0] ?? {})[0] === 'ok';
+  } finally {
+    db.close();
+  }
 }
 
 function countByProject(db: DatabaseSync, table: 'sessions' | 'observations'): Map<string, number> {
