@@ -17,6 +17,8 @@ export interface CreateMemoryOptions {
   userConfigPath?: string;
   /** Where warnings go. Defaults to stderr. Warnings name settings and paths, never values. */
   warn?: (line: string) => void;
+  /** Open the database read-only: no file is created, no migration runs and writes are refused. */
+  readOnly?: boolean;
 }
 
 const warned = new Set<string>();
@@ -65,7 +67,7 @@ export function createMemoryFromEnv(options: CreateMemoryOptions = {}): MemorySe
   }
 
   const databasePath = process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db';
-  const store = new MemoryStore(databasePath);
+  const store = new MemoryStore(databasePath, { readOnly: options.readOnly === true });
   const config = readUserConfig(configPath, warn);
 
   let compressor: ObservationCompressor = new RuleBasedCompressor();

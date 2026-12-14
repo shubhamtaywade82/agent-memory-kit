@@ -11,14 +11,31 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryFromEnv } from '../factory.js';
+import type { MemoryService } from '../core/memory-service.js';
 import { safeStringify } from '../core/redaction.js';
 import { wrapEvidence } from '../core/evidence.js';
 import { resolveProjectRoot } from '../core/project-identity.js';
 
-const memory = createMemoryFromEnv();
-const defaultProjectId = process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(process.cwd());
-// Set to "true" to expose retrieval only. The write tools are then neither listed nor callable.
+// Set to "true" to expose retrieval only. The write tools are then neither listed nor callable, and the database is
+// opened read-only: no file is created and no schema migration runs (R5, TH-6).
 const readOnly = process.env.AGENT_MEMORY_MCP_READ_ONLY === 'true';
+const defaultProjectId = process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(process.cwd());
+
+// A store that cannot be opened safely is reported on every tool call with its named error, and never replaced by an
+// empty store. The server still answers the protocol, so the host can show why memory is unavailable.
+let memory: MemoryService | undefined;
+let openFailure: unknown;
+try {
+  memory = createMemoryFromEnv({ readOnly });
+} catch (error) {
+  openFailure = error;
+  process.stderr.write(`agent-memory: ${error instanceof Error ? error.message : 'memory could not be opened'}\n`);
+}
+
+function mem(): MemoryService {
+  if (memory) return memory;
+  throw openFailure instanceof Error ? openFailure : new Error('memory could not be opened');
+}
 const serverInfo = { name: 'agent-memory-kit', version: '0.1.0' };
 // Revisions this server implements. The tool semantics are identical across them.
 const supportedProtocolVersions: readonly string[] = ['2025-06-18', '2025-03-26'];
@@ -152,7 +169,7 @@ function boundedFileList(args: Args, field: string): string[] {
 
 /** Session IDs of other projects are indistinguishable from missing ones, so the boundary reveals nothing about them. */
 function requireOwnedSession(sessionId: string, projectId: string): void {
-  if (memory.projectOfSession(sessionId) !== projectId) throw new Error('Session not found in this project scope');
+  if (mem().projectOfSession(sessionId) !== projectId) throw new Error('Session not found in this project scope');
 }
 
 const readOnlyMessage = 'This server is read-only: write tools are disabled (AGENT_MEMORY_MCP_READ_ONLY=true).';
@@ -163,24 +180,24 @@ async function callTool(name: string, args: Args): Promise<CallToolResult> {
   if (writeTools.has(name) && readOnly) throw new Error(readOnlyMessage);
   switch (name) {
     case 'mem_index':
-      return evidenceResult(memory.getIndex(projectId, typeof args.limit === 'number' ? args.limit : 50));
+      return evidenceResult(mem().getIndex(projectId, typeof args.limit === 'number' ? args.limit : 50));
     case 'mem_search': {
       if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('query is required');
-      return evidenceResult(await memory.search({ projectId, query: args.query, limit: typeof args.limit === 'number' ? args.limit : 5 }));
+      return evidenceResult(await mem().search({ projectId, query: args.query, limit: typeof args.limit === 'number' ? args.limit : 5 }));
     }
     case 'mem_get': {
       if (!Array.isArray(args.ids) || !args.ids.every((id) => Number.isInteger(id))) throw new Error('ids must be an array of integers');
-      return evidenceResult(memory.getObservations(args.ids as number[], projectId));
+      return evidenceResult(mem().getObservations(args.ids as number[], projectId));
     }
     case 'mem_stats':
-      return resultText(memory.tokenTotals(projectId));
+      return resultText(mem().tokenTotals(projectId));
     case 'mem_session_start': {
       const sessionId = boundedText(args, 'sessionId', LIMITS.sessionId);
       const prompt = boundedText(args, 'prompt', LIMITS.prompt);
       const agent = args.agent === undefined ? 'mcp' : boundedText(args, 'agent', LIMITS.agent);
-      const owner = memory.projectOfSession(sessionId);
+      const owner = mem().projectOfSession(sessionId);
       if (owner !== null && owner !== projectId) throw new Error('Session ID is not available in this project scope');
-      memory.startSession({ sessionId, projectId, prompt, agent });
+      mem().startSession({ sessionId, projectId, prompt, agent });
       return resultText({ sessionId, status: 'started' });
     }
     case 'mem_record': {
@@ -191,7 +208,7 @@ async function callTool(name: string, args: Args): Promise<CallToolResult> {
       const filesRead = boundedFileList(args, 'filesRead');
       const filesChanged = boundedFileList(args, 'filesChanged');
       requireOwnedSession(sessionId, projectId);
-      const observation = await memory.recordToolEvent({ sessionId, projectId, toolName, input, output, filesRead, filesChanged });
+      const observation = await mem().recordToolEvent({ sessionId, projectId, toolName, input, output, filesRead, filesChanged });
       return observation === null
         ? resultText({ recorded: false, reason: 'memory tool calls are not recorded' })
         : evidenceResult({ recorded: true, observation });
@@ -199,7 +216,7 @@ async function callTool(name: string, args: Args): Promise<CallToolResult> {
     case 'mem_session_end': {
       const sessionId = boundedText(args, 'sessionId', LIMITS.sessionId);
       requireOwnedSession(sessionId, projectId);
-      return evidenceResult(await memory.completeSession(sessionId, projectId));
+      return evidenceResult(await mem().completeSession(sessionId, projectId));
     }
     default:
       throw new Error(`Unknown tool: ${name}`);
@@ -260,7 +277,7 @@ transport.onerror = (error) => {
 process.stdin.once('end', () => {
   void Promise.allSettled([...inFlight])
     .then(() => server.close())
-    .then(() => memory.store.close())
+    .then(() => memory?.store.close())
     .catch((error: unknown) => process.stderr.write(`${safeStringify(error instanceof Error ? error.message : error)}\n`));
 });
 

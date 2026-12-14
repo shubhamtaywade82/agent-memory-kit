@@ -2,9 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import type { KeywordCandidate, Observation, Session, SessionInput, SessionSummary } from '../core/types.js';
 import { redactSensitiveText } from '../core/redaction.js';
 import type { MemoryRepository, NewObservation } from './memory-repository.js';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { ensureOwnerOnlyDirectory, ensureOwnerOnlyFile } from './file-modes.js';
+import { ensureOwnerOnlyDirectory, ensureOwnerOnlyFile, OWNER_ONLY_FILE } from './file-modes.js';
+import { MemoryError } from '../core/errors.js';
 import {
   isNumberArray, isObservationType, isSessionSummary, isStringArray, isValidStoredJson, parseStored, StoredRecordError,
 } from './stored-values.js';
@@ -269,58 +271,206 @@ function mapObservation(row: ObservationRow): Observation {
   };
 }
 
+/** Creates the database's directory. Only a directory named .agent-memory is owned by the kit and made owner-only. */
+function prepareDirectory(directory: string): void {
+  const ownedDirectory = basename(directory) === '.agent-memory';
+  if (ownedDirectory) ensureOwnerOnlyDirectory(directory);
+  else mkdirSync(directory, { recursive: true });
+  if (ownedDirectory) {
+    const ignoreFile = join(directory, '.gitignore');
+    if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, '*\n!.gitignore\n', 'utf8');
+  }
+}
+
+/**
+ * Creates a new database without a window in which a half-built file sits at the final path. The schema is written
+ * to a private temporary file, which is then linked into place. Linking fails if a file appeared at the path in the
+ * meantime, so an existing database is never replaced; that file is then opened and checked like any other.
+ */
+function createDatabaseFile(path: string): void {
+  const temporary = `${path}.creating-${process.pid}-${randomBytes(6).toString('hex')}`;
+  closeSync(openSync(temporary, 'wx', OWNER_ONLY_FILE));
+  try {
+    const db = new DatabaseSync(temporary);
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      for (const migration of MIGRATIONS) {
+        migration.up(db);
+        db.exec(`PRAGMA user_version = ${migration.version}`);
+      }
+      db.exec('COMMIT');
+    } finally {
+      db.close();
+    }
+    try {
+      linkSync(temporary, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export interface MemoryStoreOptions {
+  /** Open without writing: no file is created, no schema migration runs and every write is refused (READ_ONLY). */
+  readonly readOnly?: boolean;
+}
+
+const SQLITE_HEADER = 'SQLite format 3\0';
+
+/** Tables each schema version must have. A store that claims a version without its tables is incomplete. */
+function requiredTables(version: number): string[] {
+  const tables = ['sessions', 'observations', 'observations_fts'];
+  if (version >= 4) tables.push('quarantine');
+  if (version >= 5) tables.push('session_summary_history');
+  return tables;
+}
+
+/**
+ * Checks a database file before SQLite opens it (R5, TH-5). SQLite treats an empty file as a new database and only
+ * notices truncation on the first read of a missing page, so both would otherwise be opened, and an empty file would
+ * be initialised over. Throws STORE_CORRUPT and never writes.
+ */
+function inspectDatabaseFile(path: string): void {
+  const size = statSync(path).size;
+  if (size === 0) {
+    throw new MemoryError('STORE_CORRUPT', `${path} is an empty file, not an initialised memory database. It was left unchanged; inspect it and remove it to start a new store.`);
+  }
+  const header = Buffer.alloc(100);
+  const fd = openSync(path, 'r');
+  let read: number;
+  try {
+    read = readSync(fd, header, 0, 100, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (read < 100 || header.toString('latin1', 0, 16) !== SQLITE_HEADER) {
+    throw new MemoryError('STORE_CORRUPT', `${path} is not a SQLite database. It was left unchanged.`);
+  }
+  const rawPageSize = header.readUInt16BE(16);
+  const pageSize = rawPageSize === 1 ? 65_536 : rawPageSize;
+  const pageCount = header.readUInt32BE(28);
+  const countIsValid = header.readUInt32BE(24) === header.readUInt32BE(92);
+  if (pageSize < 512 || size % pageSize !== 0 || (countIsValid && pageCount * pageSize > size)) {
+    throw new MemoryError('STORE_CORRUPT', `${path} is truncated: it is shorter than its own header records. It was left unchanged; restore it from a backup.`);
+  }
+}
+
+/** Maps SQLite's own damage reports to STORE_CORRUPT, so a damaged file is never mistaken for an empty store. */
+function asStoreError(path: string, error: unknown): unknown {
+  if (error instanceof MemoryError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (/malformed|not a database|corrupt/i.test(message)) {
+    return new MemoryError('STORE_CORRUPT', `${path} is damaged (${message}). It was left unchanged.`, { cause: error });
+  }
+  return error;
+}
+
 export class MemoryStore implements MemoryRepository {
   private readonly db: DatabaseSync;
+  readonly readOnly: boolean;
 
-  constructor(databasePath = '.agent-memory/memory.db') {
-    if (databasePath !== ':memory:') {
-      const directory = dirname(databasePath);
-      // Only a directory named .agent-memory is owned by the kit. Its mode is set here; any other directory keeps its mode.
-      const ownedDirectory = basename(directory) === '.agent-memory';
-      if (ownedDirectory) ensureOwnerOnlyDirectory(directory);
-      else mkdirSync(directory, { recursive: true });
-      if (ownedDirectory) {
-        const ignoreFile = join(directory, '.gitignore');
-        if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, '*\n!.gitignore\n', 'utf8');
+  constructor(databasePath = '.agent-memory/memory.db', options: MemoryStoreOptions = {}) {
+    this.readOnly = options.readOnly === true;
+    const inMemory = databasePath === ':memory:';
+    if (!inMemory && this.readOnly) {
+      if (!existsSync(databasePath)) throw new MemoryError('STORE_NOT_FOUND', `${databasePath} does not exist. A read-only open never creates a database.`);
+      inspectDatabaseFile(databasePath);
+    } else if (!inMemory) {
+      prepareDirectory(dirname(databasePath));
+      if (existsSync(databasePath)) {
+        inspectDatabaseFile(databasePath);
+        // Tighten an existing file created with wider permissions. Mode only; the bytes are untouched.
+        ensureOwnerOnlyFile(databasePath);
+      } else {
+        createDatabaseFile(databasePath);
       }
-      // Create the file with owner-only mode before SQLite opens it, so there is no window where it is world-readable.
-      ensureOwnerOnlyFile(databasePath);
     }
-    this.db = new DatabaseSync(databasePath);
-    this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-    if (databasePath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
-    this.migrate();
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(databasePath, this.readOnly ? { readOnly: true } : {});
+      this.db = db;
+      this.db.exec('PRAGMA busy_timeout = 5000;');
+      const version = this.checkSchema(databasePath);
+      if (this.readOnly) return;
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      if (!inMemory) this.db.exec('PRAGMA journal_mode = WAL;');
+      if (version < SCHEMA_VERSION) this.migrate(databasePath);
+    } catch (error) {
+      try { db?.close(); } catch { /* already closed */ }
+      throw asStoreError(databasePath, error);
+    }
+  }
+
+  private userVersion(): number {
+    return (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   }
 
   /**
-   * Applies each pending migration in its own transaction and records the version in PRAGMA user_version.
-   * The version is read again inside the lock, so two processes opening an old database cannot run a step twice.
+   * Classifies the opened file without writing to it. Returns the schema version to migrate from.
+   * Refuses: a newer schema, a SQLite file of another application, an uninitialised file, and a store missing a
+   * table its version requires. A read-only open of an older schema is refused with MIGRATION_REQUIRED (R5, TH-6).
    */
-  private migrate(): void {
-    const readVersion = (): number => (this.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-    const initial = readVersion();
-    if (initial > SCHEMA_VERSION) {
-      throw new Error(`Database schema version ${initial} is newer than this build supports (${SCHEMA_VERSION}). Upgrade agent-memory-kit before opening it.`);
+  private checkSchema(path: string): number {
+    const version = this.userVersion();
+    if (version > SCHEMA_VERSION) {
+      throw new Error(`Database schema version ${version} is newer than this build supports (${SCHEMA_VERSION}). Upgrade agent-memory-kit before opening it.`);
     }
-    for (const migration of MIGRATIONS) {
-      if (migration.version <= initial) continue;
-      this.db.exec('BEGIN IMMEDIATE');
-      try {
-        if (readVersion() < migration.version) {
-          migration.up(this.db);
-          this.db.exec(`PRAGMA user_version = ${migration.version}`);
-        }
-        this.db.exec('COMMIT');
-      } catch (error) {
-        this.db.exec('ROLLBACK');
-        throw error;
+    const tables = new Set((this.db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all() as Array<{ name: string }>)
+      .map((row) => row.name));
+    if (path === ':memory:' && tables.size === 0) return 0;
+    if (version === 0) {
+      // A build before schema versioning left the v1 tables with user_version 0; anything else is not ours.
+      if (tables.size === 0) {
+        throw new MemoryError('STORE_CORRUPT', `${path} is a SQLite file with no memory schema. It was left unchanged; inspect it and remove it to start a new store.`);
+      }
+      if (!tables.has('sessions') || !tables.has('observations')) {
+        throw new MemoryError('STORE_CORRUPT', `${path} is not an agent-memory-kit database. It was left unchanged.`);
+      }
+    } else {
+      const missing = requiredTables(version).filter((name) => !tables.has(name));
+      if (missing.length > 0) {
+        throw new MemoryError('STORE_CORRUPT', `${path} is incomplete: schema version ${version} requires ${missing.join(', ')}. It was left unchanged.`);
       }
     }
+    if (this.readOnly && version < SCHEMA_VERSION) {
+      throw new MemoryError('MIGRATION_REQUIRED', `${path} has schema version ${version}; this build reads ${SCHEMA_VERSION}. A read-only open never migrates. Open it once without read-only mode to upgrade it.`);
+    }
+    return version;
+  }
+
+  /**
+   * Applies every pending migration in one transaction and records the version in PRAGMA user_version. Either the
+   * whole upgrade commits, or the previous schema and rows stay exactly as they were. The version is read again
+   * inside the lock, so two processes opening an old database cannot run a step twice.
+   */
+  private migrate(path: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    const from = this.userVersion();
+    try {
+      for (const migration of MIGRATIONS) {
+        if (migration.version <= from) continue;
+        migration.up(this.db);
+        this.db.exec(`PRAGMA user_version = ${migration.version}`);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new MemoryError('MIGRATION_FAILED', `upgrading ${path} from schema ${from} to ${SCHEMA_VERSION} failed (${reason}). Nothing was changed; the database is still at schema ${from}.`, { cause: error });
+    }
+  }
+
+  /** Every write goes through this check, so a read-only store refuses with a named error before SQLite is asked. */
+  private assertWritable(operation: string): void {
+    if (this.readOnly) throw new MemoryError('READ_ONLY', `${operation} refused: this store was opened read-only.`);
   }
 
   close(): void { this.db.close(); }
 
   startSession(input: SessionInput, now = new Date().toISOString()): Session {
+    this.assertWritable('startSession');
     // Archive and upsert in one transaction: a reopen either keeps the previous summary in history or changes nothing.
     // The archive is scoped to the owning project, so a refused reopen from another project archives nothing.
     this.db.exec('BEGIN');
@@ -370,12 +520,14 @@ export class MemoryStore implements MemoryRepository {
   }
 
   saveSummary(sessionId: string, summary: SessionSummary, endedAt = new Date().toISOString()): void {
+    this.assertWritable('saveSummary');
     const result = this.db.prepare('UPDATE sessions SET summary_json = ?, ended_at = ? WHERE id = ?')
       .run(JSON.stringify(summary), endedAt, sessionId);
     if (Number(result.changes) === 0) throw new Error(`Session not found: ${sessionId}`);
   }
 
   addObservation(input: NewObservation): Observation {
+    this.assertWritable('addObservation');
     // Persistence boundary (TH-3): an observation is filed only under the project that owns its session.
     const owner = this.db.prepare('SELECT project_id FROM sessions WHERE id = ?').get(input.sessionId) as { project_id: string } | undefined;
     if (!owner) throw new Error('Observation refused: its session does not exist');
@@ -457,6 +609,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   deleteSession(sessionId: string, projectId: string): boolean {
+    this.assertWritable('deleteSession');
     // Observations go with the session through the foreign-key cascade. The delete trigger removes their FTS rows.
     // The project_id predicate stops a caller from deleting another project's session by its ID.
     const result = this.db.prepare('DELETE FROM sessions WHERE id = ? AND project_id = ?').run(sessionId, projectId);
