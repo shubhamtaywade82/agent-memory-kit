@@ -173,6 +173,22 @@ The backup holds the same text as the old file, unredacted where the old file wa
 delete them. The old file stays the recovery source: to rebuild the store from the backup instead, roll back and
 run `migrate-identity --apply --legacy-db <backup>`.
 
+### Recovery
+
+Every step below keeps the old file as it was. Nothing in the kit deletes a backup, a discarded store or the old file.
+
+| What happened | What to do |
+|---|---|
+| A run stopped part way (crash, kill, closed terminal) | Run `migrate-identity --apply` again. It finishes a run that had linked the store and redoes one that had not. The lock needs no clean-up. |
+| `PROJECT_LOCKED` | Something has the project open: close every agent (hooks, MCP server) and any other migration, then run again. Do not delete `locks/<id>.lock`; it is empty and only the system's lock on it matters. |
+| `BACKUP_NOT_PRIVATE` | Make `backups/` and `discarded/` folders yours and not open to others (on Windows, check the folder's access rules), or move the data root off a filesystem that ignores modes. The kit does not change ownership for you. |
+| `MIGRATION_CONFLICT` naming the destination | Inspect the file it names. A store with records, a link or a damaged file is never replaced; move it yourself if it should go. |
+| The migrated store is wrong | `migrate-identity --rollback` shows what would happen; `--rollback --apply` moves the store to `discarded/` while it is unchanged since the migration. Then migrate again. |
+| The old file is gone or damaged | Roll back if needed, then `migrate-identity --apply --legacy-db ~/.local/share/agent-memory-kit/backups/<id>/legacy-<time>.db`. The backup has the same SHA-256 as the old file had. |
+
+Where things are, under `~/.local/share/agent-memory-kit/`: `projects/<id>.db` (the store), `backups/<id>/` (backups),
+`discarded/` (set-aside and rolled-back stores), `locks/<id>.lock` and `identity-migrations.json` (one entry per run).
+
 ### The project lock
 
 Each project has a lock file, `locks/<id>.lock` in the data root (`0600` in a `0700` folder on POSIX). It holds no
