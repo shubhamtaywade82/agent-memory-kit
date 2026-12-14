@@ -64,7 +64,7 @@ Quality checks, recorded and not gated:
 
 ## Findings
 
-1. **The chat model returned empty summaries, and the service accepted them.** Every corpus session produced a summary that parses and has all four lists empty. No fallback path catches this, because the output is valid JSON with the right shape. A probe made before the run reproduced the same result. Whether an empty-evidence summary should count as degraded, and so fall back to the deterministic summary, is a product decision. It has not been made, and the code is unchanged.
+1. **The chat model returned empty summaries, and the service accepted them.** Every corpus session produced a summary that parses and has all four lists empty. No fallback path catches this, because the output is valid JSON with the right shape. A probe made before the run reproduced the same result. The service now treats such a summary as failed and falls back to the deterministic summary (commit `7e90484`). The report above measures the model's own output, before that change. A real-model check after the change stored the deterministic summary for the tax session: the model's empty lists were replaced by the observation facts and test titles.
 2. **Type classification is imperfect.** The 1.5B model agreed with the expected type for 5 of 9 events.
 3. **CPU latency is high for chat and low for embeddings.** A compression call took about 6 seconds. An embedding took about 44 ms.
 4. **Semantic retrieval worked for the tested query.** It is one query, so this is an existence check, not a retrieval-quality measurement.
