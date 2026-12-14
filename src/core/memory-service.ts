@@ -95,6 +95,15 @@ function boundedMessage(error: unknown): string {
   return redactSensitiveText(text).slice(0, EMBEDDING_ERROR_MAX);
 }
 
+/**
+ * True when no list in the summary holds any text. The request is not counted: it repeats the prompt, so it says nothing
+ * about what the session produced.
+ */
+function keepsNoEvidence(summary: SessionSummary): boolean {
+  return [summary.investigated, summary.learned, summary.completed, summary.nextSteps]
+    .every((list) => list.every((item) => item.trim() === ''));
+}
+
 export interface MemoryIndex {
   projectId: string;
   summary: SessionSummary | null;
@@ -225,9 +234,13 @@ export class MemoryService {
     const observations = withinSummarizerBudget(this.store.sessionObservations(session.projectId, sessionId, SUMMARIZER_OBSERVATION_LIMIT));
     const prompt = session.prompt.slice(0, SESSION_PROMPT_MAX);
     // Sanitization sits inside the try so malformed provider output falls back to the deterministic summary.
+    // A summary that keeps none of a session's evidence is a failed summary too (AMK-011): it parses, but it says nothing.
     let summary: SessionSummary;
-    try { summary = this.sanitizeSummary(await this.compressor.summarize({ prompt, observations })); }
-    catch { summary = this.sanitizeSummary(this.fallback.summarize({ prompt, observations })); }
+    try {
+      const modelSummary = await this.compressor.summarize({ prompt, observations });
+      if (observations.length > 0 && keepsNoEvidence(modelSummary)) throw new Error('summary kept none of the session evidence');
+      summary = this.sanitizeSummary(modelSummary);
+    } catch { summary = this.sanitizeSummary(this.fallback.summarize({ prompt, observations })); }
     this.store.saveSummary(sessionId, summary);
     return summary;
   }
