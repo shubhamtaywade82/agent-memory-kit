@@ -66,7 +66,7 @@ export function createMemoryFromEnv(options: CreateMemoryOptions = {}): MemorySe
  * database their project identity resolved to (see runtime/open-project.ts); `createMemoryFromEnv` remains for library
  * callers that choose the file themselves.
  */
-export function createMemory(options: CreateMemoryOptions & { databasePath: string }): MemoryService {
+export function createMemory(options: CreateMemoryOptions & { databasePath: string; heldLock?: { release(): void } }): MemoryService {
   const warn = options.warn ?? ((line: string) => { process.stderr.write(`${line}\n`); });
   warnAboutRepositoryEnv(process.cwd());
   const configPath = options.userConfigPath ?? defaultUserConfigPath();
@@ -75,7 +75,7 @@ export function createMemory(options: CreateMemoryOptions & { databasePath: stri
     warnOnce('legacy-env', `agent-memory: ignored ${legacy.join(', ')} from the environment. Model providers are configured only in ${configPath} (see docs/configuration.md).`, warn);
   }
 
-  const store = new MemoryStore(options.databasePath, { readOnly: options.readOnly === true });
+  const store = new MemoryStore(options.databasePath, { readOnly: options.readOnly === true, ...(options.heldLock ? { heldLock: options.heldLock } : {}) });
   const config = readUserConfig(configPath, warn);
 
   let compressor: ObservationCompressor = new RuleBasedCompressor();

@@ -32,7 +32,49 @@ jobs:
       # No ESLint in the toolchain. The static gate is the strict compiler plus unused-code checks.
       - name: Lint (unused locals and parameters)
         run: npm run lint
+      # The runner is an ordinary user with passwordless sudo, so the "owned by another user" tests run as non-root
+      # (sudo gives their fixtures to root). Fail rather than skip them here.
       - name: Test
         run: npm test
+        env:
+          AMK_REQUIRE_FOREIGN_OWNER: '1'
       - name: Package contents
         run: npm pack --dry-run
+
+  # The project lock, backup privacy and the identity migration differ by operating system. On Windows the lock is
+  # SQLite's LockFileEx lock, a backup is private only when its access rules are restricted to the current user, and
+  # moves use hard links. Every identity, migration, lock, privacy and store-lifecycle test runs here (POSIX-only
+  # cases skip). The host-integration tests are not run on Windows yet: four of them fail there on main, reporting a
+  # fresh install as "stale"; that is tracked as its own fix, outside this job.
+  windows:
+    name: identity and migration (windows, node ${{ matrix.node }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.16', '24']
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Setup Node ${{ matrix.node }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install from lockfile
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Identity, migration, lock, privacy and store tests
+        run: >-
+          node --test
+          dist/test/identity-data-migration.test.js
+          dist/test/security-identity-migration.test.js
+          dist/test/migration-fixtures.test.js
+          dist/test/project-lock.test.js
+          dist/test/private-file.test.js
+          dist/test/project-identity.test.js
+          dist/test/security-identity.test.js
+          dist/test/security-fork-isolation.test.js
+          dist/test/security-store-lifecycle.test.js
+          dist/test/security-isolation.test.js
