@@ -389,7 +389,11 @@ export function applyIdentityMigration(options: ApplyOptions): MigrationResult {
     rmSync(staging, { force: true });
     staging = null;
     const linkedSha256 = sha256File(destination);
-    if (linkedSha256 !== destinationSha256) throw failed(`${destination} does not match the verified store.`);
+    if (linkedSha256 !== destinationSha256) {
+      // The store is linked, so it is not undone here: it may already hold memory written after the link. The ledger
+      // entry stays pending, so the next run sees a store that differs from the recorded one and refuses to continue.
+      throw new MemoryError('MIGRATION_CONFLICT', `${destination} was linked, but it no longer matches the store that was verified (it was written to after the link). The legacy database was not changed and nothing was deleted: the store was left in place, the backup is ${backup}, and the run stays recorded as unfinished, so the next run refuses to continue until the store has been inspected.`);
+    }
     putEntry(dataRoot, { ...entry, status: 'complete', finishedAt: new Date().toISOString() });
     fault('completed', { stagingPath: null });
     return {
