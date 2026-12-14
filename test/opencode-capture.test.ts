@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { type SpawnSyncReturns, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   OPENCODE_FORWARDED_KINDS, OPENCODE_TOOL_INPUT_MAX, OPENCODE_TOOL_OUTPUT_MAX, opencodeCapabilities, translateOpenCode,
 } from '../src/adapters/opencode-events.js';
 import { type HostLifecycleEvent, unsupportedEventsEmitted, validateCapabilities } from '../src/contracts/index.js';
 import { safeStringify } from '../src/core/redaction.js';
+import { MemoryStore } from '../src/storage/sqlite-store.js';
+import { scratchProject, type TestProject } from './support/project-fixture.js';
+import { nodeArgs } from './support/security-helpers.js';
 
 // HOST-005: OpenCode capture. The payloads are the ones the installed plugin forwards, typed by the host's own package
 // (`@opencode-ai/plugin` 1.19.6). Nothing here has run inside OpenCode, so no capability is `verified`.
@@ -125,40 +127,42 @@ test('the kit emits no event the capabilities mark unsupported', () => {
   assert.deepEqual(unsupportedEventsEmitted(opencodeCapabilities, events), []);
 });
 
-function runHook(stdin: string, project: string): SpawnSyncReturns<string> {
-  const env = { ...process.env, AGENT_MEMORY_DB: join(project, '.agent-memory', 'memory.db'), AGENT_MEMORY_PROJECT_ID: project };
-  return spawnSync(process.execPath, [hook], { cwd: project, env, encoding: 'utf8', input: stdin });
+function runHook(stdin: string, fixture: TestProject): SpawnSyncReturns<string> {
+  return spawnSync(process.execPath, nodeArgs(hook), { cwd: fixture.root, env: fixture.env, encoding: 'utf8', input: stdin });
 }
 
 test('a prompt and a tool call written through the compiled hook are searchable, and the hook exits 0', () => {
-  const project = mkdtempSync(join(tmpdir(), 'amk-opencode-'));
+  const fixture = scratchProject('amk-opencode-');
+  const project = fixture.root;
   try {
     const prompt = { ...userPrompt, directory: project };
     const tool = { ...completedTool, directory: project, output: 'FAIL rounding assertion in invoice.test.ts' };
-    assert.equal(runHook(JSON.stringify(prompt), project).status, 0);
-    const ran = runHook(JSON.stringify(tool), project);
+    assert.equal(runHook(JSON.stringify(prompt), fixture).status, 0);
+    const ran = runHook(JSON.stringify(tool), fixture);
     assert.equal(ran.status, 0);
     // Node's SQLite experimental-API warning may appear on stderr. The hook's own error marker must not.
     assert.doesNotMatch(ran.stderr, /agent-memory hook:/);
-    const env = { ...process.env, AGENT_MEMORY_DB: join(project, '.agent-memory', 'memory.db'), AGENT_MEMORY_PROJECT_ID: project };
-    const search = spawnSync(process.execPath, [cli, 'search', '--query', 'rounding assertion', '--project', project], { cwd: project, env, encoding: 'utf8' });
+    const search = spawnSync(process.execPath, nodeArgs(cli, 'search', '--query', 'rounding assertion', '--project', project), { cwd: project, env: fixture.env, encoding: 'utf8' });
     assert.equal(search.status, 0, search.stderr);
     assert.match(search.stdout, /rounding assertion/);
   } finally {
-    rmSync(project, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test('malformed input is reported on stderr, the hook exits 0, and no database is created for an unforwarded kind', () => {
-  const project = mkdtempSync(join(tmpdir(), 'amk-opencode-'));
+  const fixture = scratchProject('amk-opencode-');
+  const project = fixture.root;
   try {
-    const malformed = runHook('{ not json', project);
+    const malformed = runHook('{ not json', fixture);
     assert.equal(malformed.status, 0);
     assert.match(malformed.stderr, /agent-memory hook:/);
-    const unforwarded = runHook(JSON.stringify({ kind: 'event', directory: project }), project);
+    const unforwarded = runHook(JSON.stringify({ kind: 'event', directory: project }), fixture);
     assert.equal(unforwarded.status, 0);
     assert.equal(existsSync(join(project, '.agent-memory', 'memory.db')), false);
+    const store = new MemoryStore(fixture.databasePath, { readOnly: true });
+    try { assert.equal(store.lastSummary(fixture.projectId), null, 'an unforwarded kind must not record anything'); } finally { store.close(); }
   } finally {
-    rmSync(project, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });

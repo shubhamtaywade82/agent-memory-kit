@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import {
   ANTIGRAVITY_REGISTERED_EVENTS, antigravityCapabilities, antigravityHookStdout, translateAntigravity,
 } from '../src/adapters/antigravity-events.js';
 import { safeStringify } from '../src/core/redaction.js';
 import { unsupportedEventsEmitted, validateCapabilities } from '../src/contracts/index.js';
+import { scratchProject } from './support/project-fixture.js';
+import { nodeArgs } from './support/security-helpers.js';
 
 // HOST-006: Antigravity capture. The payload shapes come from the host's documented hook contract. Nothing here has run
 // inside Antigravity itself, so every capability stays `unverified` until a recorded manual run exists.
@@ -115,12 +115,13 @@ test('the Stop answer allows the stop and never re-enters the loop; other events
 });
 
 function invoke(env: NodeJS.ProcessEnv, cwd: string, raw: string) {
-  return spawnSync(process.execPath, [hook], { cwd, env, encoding: 'utf8', input: raw });
+  return spawnSync(process.execPath, nodeArgs(hook), { cwd, env, encoding: 'utf8', input: raw });
 }
 
 test('the hook records a session and its tool calls across fresh processes, and answers each event', () => {
-  const project = mkdtempSync(join(tmpdir(), 'amk-antigravity-'));
-  const env = { ...process.env, AGENT_MEMORY_DB: join(project, '.agent-memory', 'memory.db'), AGENT_MEMORY_PROJECT_ID: project };
+  const fixture = scratchProject('amk-antigravity-');
+  const project = fixture.root;
+  const env = fixture.env;
   const send = (payload: Record<string, unknown>) => invoke(env, project, JSON.stringify({ ...common, cwd: project, ...payload }));
   try {
     const started = send({ hookEventName: 'SessionStart' });
@@ -138,17 +139,18 @@ test('the hook records a session and its tool calls across fresh processes, and 
     assert.equal(stopped.status, 0, stopped.stderr);
     assert.equal(stopped.stdout, '{"decision":"allow"}\n');
 
-    const search = spawnSync(process.execPath, [cli, 'search', '--query', 'rounding assertion', '--project', project], { cwd: project, env, encoding: 'utf8' });
+    const search = spawnSync(process.execPath, nodeArgs(cli, 'search', '--query', 'rounding assertion', '--project', project), { cwd: project, env, encoding: 'utf8' });
     assert.equal(search.status, 0, search.stderr);
     assert.match(search.stdout, /rounding assertion/);
   } finally {
-    rmSync(project, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });
 
 test('malformed input and a tool call before any session both exit 0 with the safe answer', () => {
-  const project = mkdtempSync(join(tmpdir(), 'amk-antigravity-'));
-  const env = { ...process.env, AGENT_MEMORY_DB: join(project, '.agent-memory', 'memory.db'), AGENT_MEMORY_PROJECT_ID: project };
+  const fixture = scratchProject('amk-antigravity-');
+  const project = fixture.root;
+  const env = fixture.env;
   try {
     const malformed = invoke(env, project, 'not json');
     assert.equal(malformed.status, 0, malformed.stderr);
@@ -158,6 +160,6 @@ test('malformed input and a tool call before any session both exit 0 with the sa
     assert.equal(orphan.status, 0, orphan.stderr);
     assert.equal(orphan.stdout, '{}\n');
   } finally {
-    rmSync(project, { recursive: true, force: true });
+    fixture.cleanup();
   }
 });

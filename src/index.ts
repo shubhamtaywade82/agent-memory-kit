@@ -3,7 +3,7 @@ export { MemoryStore } from './storage/sqlite-store.js';
 export { RuleBasedCompressor, OpenAICompatibleCompressor, compressionSavings } from './providers/compressor.js';
 export { OllamaEmbeddingProvider, cosineDistance } from './providers/embeddings.js';
 export { AgentLifecycleAdapter } from './adapters/agent-lifecycle.js';
-export { AgentMemoryPort } from './adapters/memory-port.js';
+export { AgentMemoryPort, ProjectScopeError } from './adapters/memory-port.js';
 export type { MemoryPortOptions } from './adapters/memory-port.js';
 export { createMemoryFromEnv } from './factory.js';
 export { estimateTokens } from './core/token-estimator.js';

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import type { HostLifecycleEvent } from '../contracts/lifecycle.js';
 import type { MemoryService } from '../core/memory-service.js';
-import { createMemoryFromEnv } from '../factory.js';
+import { openProjectMemory } from '../runtime/open-project.js';
 import { translateOpenCode } from './opencode-events.js';
 
 const FALLBACK_PROMPT = 'OpenCode session';
@@ -46,17 +46,19 @@ async function apply(memory: MemoryService, projectId: string, events: readonly 
 }
 
 /**
- * Reads one payload the installed plugin forwarded. The plugin sets `AGENT_MEMORY_PROJECT_ID` and `AGENT_MEMORY_DB`, so the
- * project and database are never guessed from the working directory. The hook always exits 0: a memory failure is reported
- * on stderr and never fails the host's tool call.
+ * Reads one payload the installed plugin forwarded. The project is resolved from the payload's directory (OpenCode's
+ * project directory) through the marker and this machine's binding; the environment cannot choose it. The hook always
+ * exits 0: a memory failure is reported on stderr and never fails the host's tool call.
  */
 async function main(): Promise<void> {
   try {
     const raw: unknown = JSON.parse((await readStdin()) || '{}');
     const events = translateOpenCode(raw, new Date().toISOString());
     if (events.length === 0) return;
-    const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? process.cwd();
-    const memory = createMemoryFromEnv();
+    const directory = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>).directory : undefined;
+    const opened = openProjectMemory({ cwd: typeof directory === 'string' && directory !== '' ? directory : process.cwd() });
+    const projectId = opened.identity.projectId;
+    const memory = opened.memory;
     try {
       await apply(memory, projectId, events);
     } finally {

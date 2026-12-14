@@ -73,7 +73,7 @@ node dist/src/cli.js get --ids 1
 node dist/src/cli.js stats
 ```
 
-By default, data is written to `.agent-memory/memory.db` in the current working directory. Project scoping defaults to the current working directory. Override with `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID`.
+Run `node dist/src/cli.js init` once in the repository and commit the `.amk-project.json` it writes. The project is the UUID in that file, bound on this machine to the repository; its database is `~/.local/share/agent-memory-kit/projects/<id>.db`. `AGENT_MEMORY_DB` is ignored and `AGENT_MEMORY_PROJECT_ID` can only confirm the project. A fork gets its own empty store with `reinit`. See [docs/configuration.md](docs/configuration.md#project-identity).
 
 ## Install Claude Code hooks
 
@@ -122,7 +122,7 @@ Running `uninstall` twice is safe: the second run reports that the host is not c
 Verification status:
 
 - **OpenCode:** the entry follows the current schema published at `https://opencode.ai/config.json` (`mcp.servers`, `type: "local"`, `command` array, `environment`). The capture plugin is typed against the V1 hook declarations of `@opencode-ai/plugin` 1.19.6 (`chat.message`, `tool.execute.after`), which the package ships. Nothing has run inside OpenCode yet. Failed tool calls are not captured, because the typed hook has no error field. OpenCode has no session-end hook, so its sessions get no summary. Each forwarded hook waits for the hook process, for up to 10 seconds, before the tool call continues. Tool output is cut to 8,000 characters.
-- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server receives `AGENT_MEMORY_PROJECT_ID` after registering. The hooks in `.agents/hooks.json` take their event names and payload fields from two independent readings of Google's documentation, not from verbatim quotes, and no run inside Antigravity has been recorded yet. Antigravity has no session-end event, so its sessions get no summary. Its `call_mcp_tool` meta-tool is recorded under that name, so the `mem_*` exclusion does not catch calls made through it.
+- **Antigravity:** the workspace path `.agents/mcp_config.json` comes from Google's documentation, reported via search, not from a fetched page. Antigravity reads environment variables from its MCP config inconsistently in one developer report, so check that the server starts in the workspace directory after registering, because the server finds its project from its working directory. The hooks in `.agents/hooks.json` take their event names and payload fields from two independent readings of Google's documentation, not from verbatim quotes, and no run inside Antigravity has been recorded yet. Antigravity has no session-end event, so its sessions get no summary. Its `call_mcp_tool` meta-tool is recorded under that name, so the `mem_*` exclusion does not catch calls made through it.
 - **Cursor and Claude Code:** the file formats come from earlier research and have not been re-checked against the current documentation.
 - **None of the four hosts** has been started against this server in CI. Confirm each one by asking the agent to call `mem_stats`.
 
@@ -144,11 +144,7 @@ Build the package and add a stdio MCP server entry to the agent's MCP configurat
   "mcpServers": {
     "agent-memory": {
       "command": "node",
-      "args": ["/absolute/path/to/agent-memory-kit/dist/src/mcp/server.js"],
-      "env": {
-        "AGENT_MEMORY_DB": "/absolute/path/to/project/.agent-memory/memory.db",
-        "AGENT_MEMORY_PROJECT_ID": "/absolute/path/to/project"
-      }
+      "args": ["/absolute/path/to/agent-memory-kit/dist/src/mcp/server.js"]
     }
   }
 }
@@ -170,53 +166,47 @@ Recommended agent retrieval flow:
 3. Call `mem_get` only for selected IDs.
 4. Do not call `mem_get` for every search result. The entire purpose is progressive disclosure.
 
-## Optional local LLM compression
+## Optional model providers
 
-Default behavior uses `RuleBasedCompressor`. It has no model/network dependency. To use a local Ollama model through its OpenAI-compatible endpoint, add these variables to `.env`:
+Nothing leaves the machine by default: `RuleBasedCompressor` writes observations and SQLite FTS5 answers searches. To
+use an LLM for compression or Ollama embeddings for semantic search, name the providers in your user configuration
+file, `~/.config/agent-memory-kit/config.json`:
 
-```dotenv
-MEMORY_LLM_ENABLED=true
-MEMORY_LLM_BASE_URL=http://127.0.0.1:11434/v1
-MEMORY_LLM_MODEL=qwen3.5:9b
+```json
+{
+  "version": 1,
+  "providers": {
+    "ollama-chat": { "baseUrl": "http://127.0.0.1:11434/v1" },
+    "ollama": { "baseUrl": "http://127.0.0.1:11434" }
+  },
+  "summarization": { "provider": "ollama-chat", "model": "qwen3.5:9b" },
+  "embeddings": { "provider": "ollama", "model": "nomic-embed-text" }
+}
 ```
 
-Pull the selected model in Ollama before enabling it. The compressor emits JSON observations with a strict schema and only receives the sanitized/truncated tool event. If a compression call fails or returns invalid JSON, the service falls back to the deterministic compressor.
+Pull the models in Ollama first. The compressor emits JSON observations with a strict schema and only receives the
+sanitized and truncated tool event; on any failure the service falls back to the deterministic compressor, and search
+falls back to FTS5. Search fuses keyword and vector rankings with reciprocal-rank fusion; the default maximum cosine
+distance is `0.85`, tunable through `maxDistance` in the TypeScript API.
 
-You can use another OpenAI-compatible provider by changing `MEMORY_LLM_BASE_URL`, `MEMORY_LLM_MODEL`, and optionally `MEMORY_LLM_API_KEY`. Remote model use should be considered an explicit data-sharing decision; review your organization's source-code and telemetry policies first.
-
-## Optional semantic search with Ollama
-
-Keyword search works out of the box. For semantic search, pull an embedding model and enable:
-
-```bash
-ollama pull nomic-embed-text
-```
-
-```dotenv
-MEMORY_EMBEDDINGS_ENABLED=true
-OLLAMA_BASE_URL=http://127.0.0.1:11434
-MEMORY_EMBEDDING_MODEL=nomic-embed-text
-```
-
-New observations receive embeddings. Search embeds the query, calculates cosine distance against the stored vectors, and fuses keyword/vector rankings using reciprocal-rank fusion. The default maximum cosine distance is `0.85`; tune `maxDistance` through the TypeScript API. When Ollama is unavailable, the service falls back to FTS5.
+A remote provider must use https and names the environment variable that holds its key with `apiKeyEnv`; the key is
+sent only to that provider's origin and redirects are refused. Remote model use is an explicit data-sharing decision;
+review your organization's source-code and telemetry policies first. See [docs/configuration.md](docs/configuration.md)
+for the full schema, the address rules and how to migrate from the old `MEMORY_LLM_*` variables.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust only what you need:
+agent-memory-kit never loads a `.env` file, so a repository cannot choose the database, the project, a provider or a
+key. Set these in your shell, a service unit, or the host's MCP server entry:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENT_MEMORY_DB` | `.agent-memory/memory.db` | SQLite database path |
-| `AGENT_MEMORY_PROJECT_ID` | current working directory | Logical project scope |
-| `MEMORY_LLM_ENABLED` | `false` | Explicitly enable LLM observation compression |
-| `MEMORY_LLM_BASE_URL` | `http://127.0.0.1:11434/v1` | OpenAI-compatible chat endpoint |
-| `MEMORY_LLM_MODEL` | `qwen3.5:9b` | Compression model |
-| `MEMORY_LLM_API_KEY` | unset | Optional provider key |
-| `MEMORY_EMBEDDINGS_ENABLED` | `false` | Enable semantic search |
-| `OLLAMA_BASE_URL` | `http://127.0.0.1:11434` | Ollama API base URL |
-| `MEMORY_EMBEDDING_MODEL` | `nomic-embed-text` | Embedding model |
+| `AGENT_MEMORY_DB` | (ignored) | Named on stderr. The database follows the project identity |
+| `AGENT_MEMORY_PROJECT_ID` | unset | Check only: must equal the project's UUID or checkout path, or the process stops with `IDENTITY_MISMATCH` |
+| `AGENT_MEMORY_MCP_READ_ONLY` | `false` | Hide and refuse the MCP write tools |
 
-The `.env` loader does not override environment variables already supplied by the process.
+`MEMORY_LLM_*`, `MEMORY_EMBEDDINGS_ENABLED`, `OLLAMA_BASE_URL` and `MEMORY_EMBEDDING_MODEL` are ignored; providers are
+configured only in the user configuration file above.
 
 ## Install as a reusable package in another repository
 
@@ -299,7 +289,7 @@ Each observation stores `type`, `title`, `narrative`, `facts`, `files`, `toolNam
 
 ## Security and operational notes
 
-- Memory is project-scoped, but the default database path is local to the current project. Set a distinct `AGENT_MEMORY_DB` and `AGENT_MEMORY_PROJECT_ID` when running multiple projects or agents.
+- Memory is project-scoped. Each project has its own database under `~/.local/share/agent-memory-kit/projects/`, chosen by the committed marker and this machine's binding, never by the environment.
 - Common credential formats and `<private>...</private>` blocks are redacted before compression and persistence. This is defense-in-depth, not a guarantee that every secret format is detected.
 - Do not pass full source files or unbounded shell output into the API. Send concise tool summaries and file paths.
 - The default rule-based compressor sends no network requests. LLM compression and embeddings are disabled until explicitly enabled.

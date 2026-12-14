@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ServerSpec } from '../../contracts/adapter.js';
 
@@ -10,14 +9,11 @@ export function serverEntryPath(): string {
   return fileURLToPath(new URL('../../mcp/server.js', import.meta.url));
 }
 
-/** The server every host starts. It is pinned to this project and to the database under its state directory. */
-export function serverSpec(root: string): ServerSpec {
-  return {
-    command: process.execPath,
-    args: [serverEntryPath()],
-    env: {
-      AGENT_MEMORY_PROJECT_ID: root,
-      AGENT_MEMORY_DB: join(root, '.agent-memory', 'memory.db'),
-    },
-  };
+/**
+ * The server every host starts. It carries no project or database setting: the server resolves its project from the
+ * working directory's marker and this machine's binding (R6), so nothing in a host's configuration can choose it.
+ * The root is kept in the signature for the hosts' configuration writers.
+ */
+export function serverSpec(_root: string): ServerSpec {
+  return { command: process.execPath, args: [serverEntryPath()], env: {} };
 }

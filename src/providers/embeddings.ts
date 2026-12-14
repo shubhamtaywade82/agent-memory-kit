@@ -1,28 +1,39 @@
 import type { EmbeddingProvider } from '../core/types.js';
+import { parseProviderUrl, postJson, providerFailure, type ProviderDestination } from './secure-http.js';
 
 export interface OllamaEmbeddingOptions {
+  /** Defaults to the local Ollama at http://127.0.0.1:11434. https, or http for a loopback host only. */
   baseUrl?: string;
   model: string;
   timeoutMs?: number;
+  /** Sent as a bearer token to the origin of baseUrl and nowhere else. Redirects are refused. */
+  apiKey?: string;
+  /** Accept loopback, RFC 1918, ULA and CGNAT addresses for a remote name (a trusted local deployment). */
+  allowPrivateNetwork?: boolean;
 }
 
 /** Local embeddings through Ollama's /api/embed endpoint. No cloud account is needed. */
 export class OllamaEmbeddingProvider implements EmbeddingProvider {
-  constructor(private readonly options: OllamaEmbeddingOptions) {}
+  private readonly destination: ProviderDestination;
+
+  constructor(private readonly options: OllamaEmbeddingOptions) {
+    this.destination = parseProviderUrl(options.baseUrl ?? 'http://127.0.0.1:11434', { allowPrivateNetwork: options.allowPrivateNetwork === true });
+  }
 
   get model(): string {
     return this.options.model;
   }
 
   async embed(text: string): Promise<number[]> {
-    const response = await fetch(`${(this.options.baseUrl ?? 'http://127.0.0.1:11434').replace(/\/$/, '')}/api/embed`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: this.options.model, input: text }),
-      signal: AbortSignal.timeout(this.options.timeoutMs ?? 20_000),
-    });
-    if (!response.ok) throw new Error(`Ollama embedding failed (${response.status}): ${await response.text()}`);
-    const payload: unknown = await response.json();
+    let payload: unknown;
+    try {
+      payload = await postJson(this.destination, '/api/embed', { model: this.options.model, input: text }, {
+        ...(this.options.apiKey ? { credential: this.options.apiKey } : {}),
+        timeoutMs: this.options.timeoutMs ?? 20_000,
+      });
+    } catch (error) {
+      throw providerFailure('Ollama embedding failed', error);
+    }
     if (!payload || typeof payload !== 'object') throw new Error('Ollama returned an invalid embedding response');
     const embeddings = (payload as { embeddings?: unknown }).embeddings;
     const vector = Array.isArray(embeddings) ? embeddings[0] : undefined;

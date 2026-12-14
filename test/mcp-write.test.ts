@@ -8,9 +8,12 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { MemoryStore } from '../src/storage/sqlite-store.js';
 import { MemoryService } from '../src/core/memory-service.js';
 import { RuleBasedCompressor } from '../src/providers/compressor.js';
+import { initTestProject } from './support/project-fixture.js';
+import { cleanEnv, nodeArgs } from './support/security-helpers.js';
 
 const server = resolve(import.meta.dirname, '../src/mcp/server.js');
-const PROJECT = 'write-project';
+/** The id of the project the running server serves. Set by withServer; tests in a file run one after another. */
+let PROJECT = '';
 const OPEN = '<memory-evidence source="agent-memory" trust="untrusted">';
 const CLOSE = '</memory-evidence>';
 
@@ -33,15 +36,19 @@ async function withServer(
   run: (client: Client, database: string) => Promise<void>,
 ): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'agent-memory-mcp-write-'));
-  const database = join(directory, 'memory.db');
+  const home = join(directory, 'home');
+  const project = initTestProject(join(directory, 'repo'), home);
+  PROJECT = project.projectId;
+  const database = project.databasePath;
   if (options.seed) {
     const store = new MemoryStore(database);
     try { options.seed(store); } finally { store.close(); }
   }
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [server],
-    env: { ...process.env, AGENT_MEMORY_DB: database, AGENT_MEMORY_PROJECT_ID: PROJECT, ...options.env } as Record<string, string>,
+    args: nodeArgs(server),
+    cwd: project.root,
+    env: cleanEnv(home, options.env) as Record<string, string>,
   });
   const client = new Client({ name: 'write-test-client', version: '1.0.0' });
   try {

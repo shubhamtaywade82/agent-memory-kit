@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import type { HostLifecycleEvent } from '../contracts/lifecycle.js';
 import type { MemoryService } from '../core/memory-service.js';
-import { createMemoryFromEnv } from '../factory.js';
+import { openProjectMemory } from '../runtime/open-project.js';
 import { antigravityHookStdout, translateAntigravity } from './antigravity-events.js';
 
 const FAILURE_OUTPUT_MAX = 8_000;
@@ -58,8 +58,9 @@ async function main(): Promise<void> {
     const writes = translateAntigravity(payload, occurredAt).filter((event) => event.type !== 'turn.completed');
     if (writes.length > 0) {
       const cwd = payloadField(payload, 'cwd');
-      const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? (typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd());
-      const memory = createMemoryFromEnv();
+      const opened = openProjectMemory({ cwd: typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd() });
+      const projectId = opened.identity.projectId;
+      const memory = opened.memory;
       try {
         await apply(memory, projectId, writes);
       } finally {

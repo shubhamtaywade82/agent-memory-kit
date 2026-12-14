@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { createMemoryFromEnv } from '../factory.js';
+import type { MemoryService } from '../core/memory-service.js';
+import { openProjectMemory } from '../runtime/open-project.js';
+import { isMemoryError } from '../core/errors.js';
 import { safeStringify } from '../core/redaction.js';
 import { wrapEvidence } from '../core/evidence.js';
 
@@ -22,7 +24,7 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function formatContext(projectId: string, index: ReturnType<ReturnType<typeof createMemoryFromEnv>['getIndex']>): string {
+function formatContext(projectId: string, index: ReturnType<MemoryService['getIndex']>): string {
   const body = [`Persistent project memory for ${projectId}. Use mem_search and mem_get for details.`];
   if (index.summary) {
     body.push('Latest completed session:');
@@ -38,11 +40,21 @@ function formatContext(projectId: string, index: ReturnType<ReturnType<typeof cr
 async function main(): Promise<void> {
   const raw = await readStdin();
   const payload = JSON.parse(raw || '{}') as ClaudeHookPayload;
-  const memory = createMemoryFromEnv();
   const event = payload.hook_event_name ?? '';
   const sessionId = payload.session_id ?? `claude-${process.pid}`;
   const cwd = payload.cwd ?? process.cwd();
-  const projectId = process.env.AGENT_MEMORY_PROJECT_ID ?? cwd;
+  let opened: ReturnType<typeof openProjectMemory>;
+  try {
+    opened = openProjectMemory({ cwd });
+  } catch (error) {
+    // Memory stays off for this project; the host's workflow continues. Said once per session, at SessionStart.
+    if (event === 'SessionStart' || !isMemoryError(error, 'IDENTITY_UNBOUND')) {
+      process.stderr.write(`agent-memory hook: ${error instanceof Error ? error.message : 'memory could not be opened'}\n`);
+    }
+    return;
+  }
+  const { memory } = opened;
+  const projectId = opened.identity.projectId;
 
   try {
     if (event === 'SessionStart') {
