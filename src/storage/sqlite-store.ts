@@ -315,6 +315,11 @@ function createDatabaseFile(path: string): void {
 export interface MemoryStoreOptions {
   /** Open without writing: no file is created, no schema migration runs and every write is refused (READ_ONLY). */
   readonly readOnly?: boolean;
+  /**
+   * A lock the caller already holds on this store's project (see identity/project-lock.ts). The store releases it when
+   * it is closed, or when opening fails, so the lock lives exactly as long as the open store.
+   */
+  readonly heldLock?: { release(): void };
 }
 
 const SQLITE_HEADER = 'SQLite format 3\0';
@@ -369,37 +374,44 @@ function asStoreError(path: string, error: unknown): unknown {
 
 export class MemoryStore implements MemoryRepository {
   private readonly db: DatabaseSync;
+  private readonly heldLock: { release(): void } | undefined;
   readonly readOnly: boolean;
 
   constructor(databasePath = '.agent-memory/memory.db', options: MemoryStoreOptions = {}) {
-    this.readOnly = options.readOnly === true;
-    const inMemory = databasePath === ':memory:';
-    if (!inMemory && this.readOnly) {
-      if (!existsSync(databasePath)) throw new MemoryError('STORE_NOT_FOUND', `${databasePath} does not exist. A read-only open never creates a database.`);
-      inspectDatabaseFile(databasePath);
-    } else if (!inMemory) {
-      prepareDirectory(dirname(databasePath));
-      if (existsSync(databasePath)) {
-        inspectDatabaseFile(databasePath);
-        // Tighten an existing file created with wider permissions. Mode only; the bytes are untouched.
-        ensureOwnerOnlyFile(databasePath);
-      } else {
-        createDatabaseFile(databasePath);
-      }
-    }
-    let db: DatabaseSync | undefined;
+    this.heldLock = options.heldLock;
     try {
-      db = new DatabaseSync(databasePath, this.readOnly ? { readOnly: true } : {});
-      this.db = db;
-      this.db.exec('PRAGMA busy_timeout = 5000;');
-      const version = this.checkSchema(databasePath);
-      if (this.readOnly) return;
-      this.db.exec('PRAGMA foreign_keys = ON;');
-      if (!inMemory) this.db.exec('PRAGMA journal_mode = WAL;');
-      if (version < SCHEMA_VERSION) this.migrate(databasePath);
+      this.readOnly = options.readOnly === true;
+      const inMemory = databasePath === ':memory:';
+      if (!inMemory && this.readOnly) {
+        if (!existsSync(databasePath)) throw new MemoryError('STORE_NOT_FOUND', `${databasePath} does not exist. A read-only open never creates a database.`);
+        inspectDatabaseFile(databasePath);
+      } else if (!inMemory) {
+        prepareDirectory(dirname(databasePath));
+        if (existsSync(databasePath)) {
+          inspectDatabaseFile(databasePath);
+          // Tighten an existing file created with wider permissions. Mode only; the bytes are untouched.
+          ensureOwnerOnlyFile(databasePath);
+        } else {
+          createDatabaseFile(databasePath);
+        }
+      }
+      let db: DatabaseSync | undefined;
+      try {
+        db = new DatabaseSync(databasePath, this.readOnly ? { readOnly: true } : {});
+        this.db = db;
+        this.db.exec('PRAGMA busy_timeout = 5000;');
+        const version = this.checkSchema(databasePath);
+        if (this.readOnly) return;
+        this.db.exec('PRAGMA foreign_keys = ON;');
+        if (!inMemory) this.db.exec('PRAGMA journal_mode = WAL;');
+        if (version < SCHEMA_VERSION) this.migrate(databasePath);
+      } catch (error) {
+        try { db?.close(); } catch { /* already closed */ }
+        throw asStoreError(databasePath, error);
+      }
     } catch (error) {
-      try { db?.close(); } catch { /* already closed */ }
-      throw asStoreError(databasePath, error);
+      this.heldLock?.release();
+      throw error;
     }
   }
 
@@ -467,7 +479,13 @@ export class MemoryStore implements MemoryRepository {
     if (this.readOnly) throw new MemoryError('READ_ONLY', `${operation} refused: this store was opened read-only.`);
   }
 
-  close(): void { this.db.close(); }
+  close(): void {
+    try {
+      this.db.close();
+    } finally {
+      this.heldLock?.release();
+    }
+  }
 
   startSession(input: SessionInput, now = new Date().toISOString()): Session {
     this.assertWritable('startSession');

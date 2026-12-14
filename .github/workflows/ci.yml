@@ -32,13 +32,19 @@ jobs:
       # No ESLint in the toolchain. The static gate is the strict compiler plus unused-code checks.
       - name: Lint (unused locals and parameters)
         run: npm run lint
+      # The runner is an ordinary user with passwordless sudo, so the "owned by another user" tests run as non-root
+      # (sudo gives their fixtures to root). Fail rather than skip them here.
       - name: Test
         run: npm test
+        env:
+          AMK_REQUIRE_FOREIGN_OWNER: '1'
       - name: Package contents
         run: npm pack --dry-run
 
-  # Paths, file modes, locks and process signals differ on Windows, so the full suite runs there as well. Cases that
-  # only apply to POSIX skip themselves and say why.
+  # The project lock, backup privacy, the identity migration and the host integrations differ by operating system. On
+  # Windows the lock is SQLite's LockFileEx lock, a backup is private only when its access rules are restricted to the
+  # current user, moves use hard links, and config paths use backslashes. The full suite runs here (POSIX-only cases
+  # skip and say why).
   windows:
     name: test (windows, node ${{ matrix.node }})
     runs-on: windows-latest

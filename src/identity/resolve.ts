@@ -21,6 +21,7 @@ import { dirname, join, resolve } from 'node:path';
 import { MemoryError } from '../core/errors.js';
 import { resolveProjectRoot } from '../core/project-identity.js';
 import { userDataRoot } from '../config/user-scope.js';
+import { acquireProjectLock } from './project-lock.js';
 import { MemoryStore } from '../storage/sqlite-store.js';
 import { createMarker, MARKER_FILE, readMarker, replaceMarker } from './marker.js';
 import { computeFingerprint, describeFingerprint, type Fingerprint } from './fingerprint.js';
@@ -136,7 +137,7 @@ function bindAndCreate(projectId: string, root: string, isGit: boolean, dataRoot
     throw new MemoryError('IDENTITY_BINDING_CORRUPT', `project ${projectId} already has a binding or database in ${dataRoot}.`);
   }
   writeRegistry(dataRoot, withBinding(registry, projectId, newBinding(projectId, fingerprint, root)));
-  new MemoryStore(databasePath).close();
+  new MemoryStore(databasePath, { heldLock: acquireProjectLock(databasePath, 'shared') }).close();
   return { projectId, root, markerPath: join(root, MARKER_FILE), databasePath };
 }
 

@@ -9,6 +9,7 @@ import { createMemory, type CreateMemoryOptions } from '../factory.js';
 import type { MemoryService } from '../core/memory-service.js';
 import { resolveIdentity, type ResolvedIdentity } from '../identity/resolve.js';
 import { MemoryError } from '../core/errors.js';
+import { acquireProjectLock } from '../identity/project-lock.js';
 
 export interface OpenProjectOptions {
   readonly cwd: string;
@@ -43,10 +44,15 @@ export function openProjectMemory(options: OpenProjectOptions): OpenedProject {
   if (flag !== undefined && flag !== identity.projectId && flag !== identity.root) {
     throw new MemoryError('IDENTITY_MISMATCH', `--project does not match the project resolved for ${identity.root}. It can only confirm the project, not choose it. Nothing was read.`);
   }
-  const factoryOptions: CreateMemoryOptions & { databasePath: string } = {
+  // A shared lock for as long as the store is open: a migration or rollback of this project's memory cannot start
+  // while it is held, and this open fails (PROJECT_LOCKED) while one is running. Released when the store closes or the
+  // process exits.
+  const heldLock = acquireProjectLock(identity.databasePath, 'shared');
+  const factoryOptions: CreateMemoryOptions & { databasePath: string; heldLock: { release(): void } } = {
     databasePath: identity.databasePath,
     readOnly: options.readOnly === true,
     warn,
+    heldLock,
   };
   return { identity, memory: createMemory(factoryOptions) };
 }
