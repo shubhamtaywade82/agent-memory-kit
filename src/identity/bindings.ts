@@ -31,7 +31,8 @@ function corrupt(path: string, problem: string): MemoryError {
   return new MemoryError('IDENTITY_BINDING_CORRUPT', `${path} ${problem}. Nothing was opened.`);
 }
 
-function checkOwnerOnly(path: string, kind: 'file' | 'directory'): void {
+/** Refuses a user-scope file or directory that another user owns or can write. Also used by the migration ledger. */
+export function checkOwnerOnly(path: string, kind: 'file' | 'directory'): void {
   if (!MODE_BITS_ENFORCED) return;
   const stats = statSync(path);
   if (kind === 'file' && !stats.isFile()) throw corrupt(path, 'is not a regular file');

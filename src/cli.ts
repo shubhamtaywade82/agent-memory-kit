@@ -23,7 +23,7 @@ function parseArgs(args: string[]): { positional: string[]; options: Record<stri
 }
 
 function help(): void {
-  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init                 create .amk-project.json, bind it on this machine, create an empty store\n  reinit               give this checkout a new project id and an empty store (for a fork)\n  rebind               bind this checkout to its marker's existing project (asks in the terminal)\n  migrate-identity --dry-run [--legacy-db PATH]   show what moving .agent-memory/memory.db to this project would do; writes nothing\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nProject and database:\n  The project is the id in .amk-project.json, bound to this repository on this machine.\n  Databases live under ~/.local/share/agent-memory-kit. AGENT_MEMORY_DB is ignored;\n  AGENT_MEMORY_PROJECT_ID and --project can only confirm the project, not choose it.\n\nModel providers (off by default):\n  ~/.config/agent-memory-kit/config.json (see docs/configuration.md). A repository .env and MEMORY_LLM_* variables are ignored.\n`);
+  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init                 create .amk-project.json, bind it on this machine, create an empty store\n  reinit               give this checkout a new project id and an empty store (for a fork)\n  rebind               bind this checkout to its marker's existing project (asks in the terminal)\n  migrate-identity [--legacy-db PATH] [--map ID]...   dry run (default): show what moving legacy memory here would do; writes nothing\n  migrate-identity --apply [--legacy-db PATH] [--map ID]... [--replace-empty-destination]   move it (legacy file is only read)\n  migrate-identity --rollback [--apply]   set aside the store a migration made; the legacy file is kept\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nProject and database:\n  The project is the id in .amk-project.json, bound to this repository on this machine.\n  Databases live under ~/.local/share/agent-memory-kit. AGENT_MEMORY_DB is ignored;\n  AGENT_MEMORY_PROJECT_ID and --project can only confirm the project, not choose it.\n\nModel providers (off by default):\n  ~/.config/agent-memory-kit/config.json (see docs/configuration.md). A repository .env and MEMORY_LLM_* variables are ignored.\n`);
 }
 
 function printInstallReport(report: InstallReport): void {
@@ -124,14 +124,43 @@ async function runIdentityCommand(command: 'init' | 'reinit' | 'rebind'): Promis
   if (command === 'reinit') process.stdout.write('The previous project id, its binding and its database were not changed.\n');
 }
 
-/** `migrate-identity --dry-run`: reports what the move to the R6 identity would do. The real move is not in this build. */
-async function runMigrateIdentity(options: Record<string, string>): Promise<void> {
-  if (options['dry-run'] !== 'true') {
-    throw new Error('migrate-identity runs only with --dry-run in this version. It reads the legacy database and writes nothing; moving the data is a separate step that is not available yet.');
+/** Every value of a repeatable flag (`--map A --map B`). parseArgs keeps only the last one. */
+function repeated(args: readonly string[], flag: string): string[] {
+  const values: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index + 1];
+    if (args[index] === flag && value !== undefined && !value.startsWith('--')) values.push(value);
   }
-  const { planIdentityMigration } = await import('./identity/migrate.js');
-  const plan = planIdentityMigration({ cwd: process.cwd(), ...(options['legacy-db'] ? { legacyDatabase: options['legacy-db'] } : {}) });
-  process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  return values;
+}
+
+/**
+ * `migrate-identity`: moves pre-R6 path-based memory into this project's store. A dry run is the default and writes
+ * nothing; `--apply` moves the rows (legacy file only read, verified backup first, new store verified before it is
+ * linked, never over an existing store); `--rollback` moves the store a migration made into the discarded folder.
+ */
+async function runMigrateIdentity(options: Record<string, string>): Promise<void> {
+  const apply = options.apply === 'true';
+  if (apply && options['dry-run'] === 'true') throw new Error('Pass --dry-run or --apply, not both.');
+  const map = repeated(process.argv.slice(2), '--map');
+  const common = {
+    cwd: process.cwd(),
+    ...(options['legacy-db'] ? { legacyDatabase: options['legacy-db'] } : {}),
+    ...(map.length > 0 ? { map } : {}),
+    replaceEmptyDestination: options['replace-empty-destination'] === 'true',
+  };
+  let result: unknown;
+  if (options.rollback === 'true') {
+    const { rollbackIdentityMigration } = await import('./identity/migrate-apply.js');
+    result = rollbackIdentityMigration({ cwd: process.cwd(), apply });
+  } else if (apply) {
+    const { applyIdentityMigration } = await import('./identity/migrate-apply.js');
+    result = applyIdentityMigration(common);
+  } else {
+    const { planIdentityMigration } = await import('./identity/migrate.js');
+    result = planIdentityMigration(common);
+  }
+  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
 async function main(): Promise<void> {

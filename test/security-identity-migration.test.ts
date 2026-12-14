@@ -84,7 +84,7 @@ test('T-28: the dry run maps the checkout\'s legacy rows to its UUID, lists the 
   }
 });
 
-test('the dry run on an unbound marker creates no binding, and the real run is refused', async () => {
+test('on an unbound marker the dry run (the default) creates no binding; --apply binds only this checkout and leaves the legacy file unchanged', async () => {
   const ws = scratch('amk-migrate-unbound-');
   try {
     const home = join(ws.dir, 'home');
@@ -97,11 +97,19 @@ test('the dry run on an unbound marker creates no binding, and the real run is r
     assert.equal(dry.status, 0, dry.stderr);
     assert.equal(existsSync(testDataRoot(home)), false, 'a dry run must not create the data root or a binding');
 
-    const real = run(['migrate-identity'], repo, home);
-    assert.notEqual(real.status, 0);
-    assert.match(real.stderr, /only with --dry-run/);
+    const plain = run(['migrate-identity'], repo, home);
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.equal(existsSync(testDataRoot(home)), false, 'with no flag the command is a dry run and must not write');
+
+    assert.match(dry.stdout, /"bound": false/, 'the dry run must say the marker is not bound yet');
+
+    // --apply is a first use, like any other command: it binds this marker to this checkout (with the usual fork
+    // checks) and moves the data. The repository, including the legacy file, is left byte-identical.
+    const real = run(['migrate-identity', '--apply'], repo, home);
+    assert.equal(real.status, 0, real.stderr);
     assert.deepEqual(tree(repo), before);
-    assert.equal(existsSync(testDataRoot(home)), false);
+    const registry = JSON.parse(readFileSync(join(testDataRoot(home), 'bindings.json'), 'utf8')) as { bindings: Record<string, { pathsSeen: string[] }> };
+    assert.deepEqual(Object.keys(registry.bindings), ['6f1c2b8e-1d2a-4c3b-9e4f-5a6b7c8d9e0f']);
   } finally {
     ws.cleanup();
   }
