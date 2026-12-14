@@ -4,8 +4,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -130,7 +130,9 @@ test('a lock file that is not our own plain, empty, private file is refused, and
 
     writeFileSync(join(s.dataRoot, 'elsewhere'), '');
     symlinkSync(join(s.dataRoot, 'elsewhere'), path);
-    assert.throws(() => acquireProjectLock(s.database, 'exclusive'), /PROJECT_LOCKED: .*could not be opened as a lock file/);
+    // The link is looked at, never followed or opened.
+    assert.throws(() => acquireProjectLock(s.database, 'exclusive'), /PROJECT_LOCKED: .*is not a plain file with a single name/);
+    assert.equal(statSync(join(s.dataRoot, 'elsewhere')).size, 0, 'the link target was changed');
     rmSync(path);
 
     writeFileSync(path, 'not a lock', { mode: 0o600 });
@@ -172,13 +174,65 @@ test('a locks folder or lock file owned by another user is refused (non-root in 
     chmodSync(path, 0o600);
     const file = giveToAnotherUser(path);
     try {
-      // Root can open it and is refused by the owner check; an ordinary user cannot even open it.
-      assert.throws(() => acquireProjectLock(s.database, 'exclusive'),
-        file.runner === 'root' ? /PROJECT_LOCKED: .*must be owned by you/ : /PROJECT_LOCKED: .*could not be opened as a lock file \(EACCES\)/);
+      // The file is looked at, not opened, so root and an ordinary user are both refused by the owner check.
+      assert.throws(() => acquireProjectLock(s.database, 'exclusive'), /PROJECT_LOCKED: .*must be owned by you/);
     } finally {
       file.restore();
     }
     acquireProjectLock(s.database, 'exclusive').release();
+  } finally {
+    s.cleanup();
+  }
+});
+
+/** Whether another process can take the exclusive lock right now. It is released at once if it is taken. */
+function exclusiveFromAnotherProcess(database: string): 'granted' | 'refused' {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { acquireProjectLock } from ${JSON.stringify(lockModule)};
+    try { acquireProjectLock(${JSON.stringify(database)}, 'exclusive').release(); process.stdout.write('granted'); }
+    catch (error) { process.stdout.write(error.code === 'PROJECT_LOCKED' ? 'refused' : 'error ' + error.message); }
+  `], { encoding: 'utf8' });
+  const out = result.stdout.trim();
+  if (out !== 'granted' && out !== 'refused') throw new Error(`probe failed: ${out} ${result.stderr}`);
+  return out;
+}
+
+test('a second lock taken and released in the same process does not drop the first one', () => {
+  const s = scratchRoot();
+  try {
+    const first = acquireProjectLock(s.database, 'shared');
+    try {
+      assert.equal(exclusiveFromAnotherProcess(s.database), 'refused', 'the first shared lock is not held');
+      const second = acquireProjectLock(s.database, 'shared');
+      assert.equal(exclusiveFromAnotherProcess(s.database), 'refused', 'taking a second shared lock dropped the first');
+      second.release();
+      assert.equal(exclusiveFromAnotherProcess(s.database), 'refused', 'releasing the second shared lock dropped the first');
+      assert.throws(() => acquireProjectLock(s.database, 'exclusive'), /PROJECT_LOCKED/);
+      assert.equal(exclusiveFromAnotherProcess(s.database), 'refused', 'a refused exclusive attempt in the same process dropped the held lock');
+    } finally {
+      first.release();
+    }
+    assert.equal(exclusiveFromAnotherProcess(s.database), 'granted', 'the lock was not given back');
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('a lock file swapped for another file after it was checked is refused, and neither file is removed', () => {
+  const s = scratchRoot();
+  try {
+    const path = projectLockPath(s.database);
+    acquireProjectLock(s.database, 'shared').release();
+    const moved = `${path}.checked`;
+    assert.throws(() => acquireProjectLock(s.database, 'exclusive', {
+      afterCheck: () => {
+        renameSync(path, moved);
+        writeFileSync(path, '', { mode: 0o600 });
+      },
+    }), /PROJECT_LOCKED: .*changed while it was being locked/);
+    assert.ok(existsSync(path), 'the file now at the lock path was removed');
+    assert.ok(existsSync(moved), 'the file that was checked was removed');
+    assert.equal(exclusiveFromAnotherProcess(s.database), 'granted', 'the refused attempt kept a lock');
   } finally {
     s.cleanup();
   }
