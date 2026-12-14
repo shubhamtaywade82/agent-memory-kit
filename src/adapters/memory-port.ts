@@ -26,15 +26,32 @@ export interface MemoryPortOptions {
   readonly limit?: number;
 }
 
+/** Thrown when a query names a namespace other than the project this port is bound to (TH-3). */
+export class ProjectScopeError extends Error {
+  readonly code = 'PROJECT_SCOPE_DENIED';
+  constructor() {
+    super('MemoryPort refused the query: its namespace is not the project this port is bound to');
+    this.name = 'ProjectScopeError';
+  }
+}
+
 export class AgentMemoryPort implements MemoryPort {
   private readonly limit: number;
 
   constructor(private readonly opts: MemoryPortOptions) {
+    if (typeof opts.projectId !== 'string' || opts.projectId.trim() === '') {
+      throw new Error('MemoryPort needs a non-empty project to bind to');
+    }
     this.limit = opts.limit ?? 10;
   }
 
+  /**
+   * The port is bound to one project when it is built. A caller-supplied namespace can only restate that
+   * project; it never selects another one, and a mismatch is refused instead of answered (TH-3).
+   */
   private projectIdOf(q: MemoryQuery): string {
-    return q.namespace ?? this.opts.projectId;
+    if (q.namespace !== undefined && q.namespace !== this.opts.projectId) throw new ProjectScopeError();
+    return this.opts.projectId;
   }
 
   async recall(q: MemoryQuery): Promise<MemoryRecord[]> {
@@ -49,6 +66,8 @@ export class AgentMemoryPort implements MemoryPort {
       candidates.map((c) => c.id),
       projectId,
     );
+    // Defence in depth at the storage boundary: a row from another project is never returned.
+    if (obs.some((o) => o.projectId !== projectId)) throw new ProjectScopeError();
     return obs.map((o) => ({
       id: String(o.id),
       summary: o.title + (o.narrative ? `\n${o.narrative}` : ''),

@@ -376,6 +376,10 @@ export class MemoryStore implements MemoryRepository {
   }
 
   addObservation(input: NewObservation): Observation {
+    // Persistence boundary (TH-3): an observation is filed only under the project that owns its session.
+    const owner = this.db.prepare('SELECT project_id FROM sessions WHERE id = ?').get(input.sessionId) as { project_id: string } | undefined;
+    if (!owner) throw new Error('Observation refused: its session does not exist');
+    if (owner.project_id !== input.projectId) throw new Error('Observation refused: its session belongs to another project');
     const result = this.db.prepare(`INSERT INTO observations(
       session_id, project_id, created_at, tool_name, type, title, narrative,
       facts, files, raw_tokens, tokens, embedding_json, embedding_model, embedding_dim

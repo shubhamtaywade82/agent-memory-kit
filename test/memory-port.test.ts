@@ -45,7 +45,7 @@ describe('AgentMemoryPort', () => {
     store.close();
   });
 
-  it('recall uses the namespace override when provided', async () => {
+  it('recall refuses a namespace other than the bound project', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'amk-port-'));
     const store = new MemoryStore(join(dir, 'mem.db'));
     const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1' });
@@ -58,8 +58,9 @@ describe('AgentMemoryPort', () => {
       confidence: 'verified',
     });
 
-    const other = await port.recall({ query: 'namespace', namespace: 'proj-2' });
-    assert.deepEqual(other, []);
+    // A namespace can only restate the bound project; another one is refused, not answered (TH-3).
+    await assert.rejects(port.recall({ query: 'namespace', namespace: 'proj-2' }), { code: 'PROJECT_SCOPE_DENIED' });
+    assert.equal((await port.recall({ query: 'namespace', namespace: 'proj-1' })).length, 1);
     store.close();
   });
 
