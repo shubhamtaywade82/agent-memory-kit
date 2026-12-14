@@ -29,6 +29,9 @@ jobs:
         run: npm ci
       - name: Typecheck
         run: npm run typecheck
+      # No ESLint in the toolchain. The static gate is the strict compiler plus unused-code checks.
+      - name: Lint (unused locals and parameters)
+        run: npm run lint
       - name: Test
         run: npm test
       - name: Package contents

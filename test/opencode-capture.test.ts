@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { type SpawnSyncReturns, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   OPENCODE_FORWARDED_KINDS, OPENCODE_TOOL_INPUT_MAX, OPENCODE_TOOL_OUTPUT_MAX, opencodeCapabilities, translateOpenCode,

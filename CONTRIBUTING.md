@@ -7,6 +7,7 @@ Requires Node.js 22.16 or later and npm.
 ```bash
 npm ci
 npm run typecheck
+npm run lint
 npm test
 ```
 
@@ -29,7 +30,7 @@ npm test
 
 - Use a conventional prefix: `chore`, `docs`, `ci`, `fix`, `feat`, `refactor`, `test`.
 - Write the subject in the imperative mood. Keep the body to the reason for the change.
-- One concern per commit. Each commit must pass `npm ci && npm run typecheck && npm test`.
+- One concern per commit. Each commit must pass `npm ci && npm run typecheck && npm run lint && npm test`.
 - Do not rewrite published history. Do not force-push.
 
 ## Pull requests
