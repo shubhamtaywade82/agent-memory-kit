@@ -36,21 +36,24 @@ export interface PrivacyPlatform {
   readonly restrictAcl: (path: string) => AclReport;
 }
 
+// Only the access section (DACL) is read and written, through the item's own GetAccessControl('Access') and
+// SetAccessControl: Set-Acl would also try to write the owner, which an ordinary user may not set.
 const POWERSHELL_RESTRICT = `
 $ErrorActionPreference = 'Stop'
 $path = $env:AMK_PRIVATE_PATH
+$sid = [Security.Principal.SecurityIdentifier]
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $item = Get-Item -LiteralPath $path -Force
-$acl = Get-Acl -LiteralPath $path
+$acl = $item.GetAccessControl('Access')
 $acl.SetAccessRuleProtection($true, $false)
-foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
+foreach ($rule in @($acl.GetAccessRules($true, $true, $sid))) { [void]$acl.RemoveAccessRuleSpecific($rule) }
 $inherit = if ($item.PSIsContainer) { 'ContainerInherit,ObjectInherit' } else { 'None' }
 $own = New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', $inherit, 'None', 'Allow')
-$acl.AddAccessRule($own)
-Set-Acl -LiteralPath $path -AclObject $acl
-$check = Get-Acl -LiteralPath $path
-$rules = @($check.Access | ForEach-Object { @{ sid = $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value; type = [string]$_.AccessControlType; inherited = [bool]$_.IsInherited } })
-@{ protected = [bool]$check.AreAccessRulesProtected; user = $user.Value; rules = $rules } | ConvertTo-Json -Compress -Depth 4
+[void]$acl.AddAccessRule($own)
+$item.SetAccessControl($acl)
+$check = (Get-Item -LiteralPath $path -Force).GetAccessControl('Access')
+$rules = @($check.GetAccessRules($true, $true, $sid) | ForEach-Object { @{ sid = $_.IdentityReference.Value; type = [string]$_.AccessControlType; inherited = [bool]$_.IsInherited } })
+ConvertTo-Json -Compress -Depth 4 -InputObject @{ protected = [bool]$check.AreAccessRulesProtected; user = $user.Value; rules = $rules }
 `;
 
 /** Runs the PowerShell above with the path in an environment variable, so no path is ever parsed as script. */
@@ -62,7 +65,9 @@ export function restrictAclWithPowerShell(path: string): AclReport {
     timeout: 60_000,
   });
   if (result.error || result.status !== 0) {
-    throw new Error(`PowerShell could not set the access rules (exit ${result.status ?? 'none'}${result.error ? `, ${result.error.message}` : ''})`);
+    // PowerShell's own first error line says why (a path and an error, no file content); kept short.
+    const why = (result.stderr ?? '').split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0 && !line.startsWith('#<'))?.slice(0, 300);
+    throw new Error(`PowerShell could not set the access rules (exit ${result.status ?? 'none'}${result.error ? `, ${result.error.message}` : ''}${why ? `: ${why}` : ''})`);
   }
   return parseAclReport(result.stdout);
 }
