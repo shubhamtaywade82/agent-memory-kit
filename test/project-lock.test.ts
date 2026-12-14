@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { acquireProjectLock, projectLockPath, withExclusiveProjectLock } from '../src/identity/project-lock.js';
+import { foreignOwnerUnavailable, giveToAnotherUser } from './support/foreign-owner.js';
 
 const POSIX = process.platform !== 'win32';
 const lockModule = pathToFileURL(resolve(import.meta.dirname, '../src/identity/project-lock.js')).href;
@@ -144,6 +145,40 @@ test('a lock file that is not our own plain, empty, private file is refused, and
 
     chmodSync(join(s.dataRoot, 'locks'), 0o755);
     assert.throws(() => acquireProjectLock(s.database, 'exclusive'), /PROJECT_LOCKED: .*locks must be owned by you/);
+  } finally {
+    s.cleanup();
+  }
+});
+
+const foreignSkip = foreignOwnerUnavailable();
+
+test('a locks folder or lock file owned by another user is refused (non-root in CI)', { skip: foreignSkip ?? false }, () => {
+  const s = scratchRoot();
+  try {
+    const locks = join(s.dataRoot, 'locks');
+    mkdirSync(locks, { mode: 0o700 });
+    chmodSync(locks, 0o700);
+    const folder = giveToAnotherUser(locks);
+    try {
+      assert.throws(() => acquireProjectLock(s.database, 'shared'), /PROJECT_LOCKED: .*locks must be owned by you/, folder.runner);
+      assert.throws(() => acquireProjectLock(s.database, 'exclusive'), /PROJECT_LOCKED: .*locks must be owned by you/, folder.runner);
+    } finally {
+      folder.restore();
+    }
+    assert.equal(existsSync(projectLockPath(s.database)), false, 'a lock file was made in a folder we do not own');
+
+    const path = projectLockPath(s.database);
+    writeFileSync(path, '', { mode: 0o600 });
+    chmodSync(path, 0o600);
+    const file = giveToAnotherUser(path);
+    try {
+      // Root can open it and is refused by the owner check; an ordinary user cannot even open it.
+      assert.throws(() => acquireProjectLock(s.database, 'exclusive'),
+        file.runner === 'root' ? /PROJECT_LOCKED: .*must be owned by you/ : /PROJECT_LOCKED: .*could not be opened as a lock file \(EACCES\)/);
+    } finally {
+      file.restore();
+    }
+    acquireProjectLock(s.database, 'exclusive').release();
   } finally {
     s.cleanup();
   }

@@ -29,6 +29,7 @@ import { defaultPrivacyPlatform, type AclReport, type PrivacyPlatform } from '..
 import { git, makeRepo, scratch } from './support/git-fixtures.js';
 import { cleanEnv, nodeArgs, testDataRoot } from './support/security-helpers.js';
 import { initTestProject } from './support/project-fixture.js';
+import { foreignOwnerUnavailable, giveToAnotherUser } from './support/foreign-owner.js';
 
 const cli = resolve(import.meta.dirname, '../../dist/src/cli.js');
 const applyModule = pathToFileURL(resolve(import.meta.dirname, '../../dist/src/identity/migrate-apply.js')).href;
@@ -368,29 +369,59 @@ test('rows already moved into one project, or keyed by another project\'s id, ca
   }
 });
 
-test('an old-schema legacy database is upgraded in the copy, with malformed rows kept in quarantine and verified', async () => {
-  const ws = scratch('amk-mig-v1-');
-  try {
-    const home = join(ws.dir, 'home');
-    const dataRoot = testDataRoot(home);
-    const repo = firstUseRepo(join(ws.dir, 'repo'));
-    const legacy = join(ws.dir, 'legacy-v1.db');
-    const db = new DatabaseSync(legacy);
-    db.exec(readFileSync(join(FIXTURES, 'seed-v1.sql'), 'utf8'));
-    db.exec('PRAGMA user_version = 1');
-    db.close();
-    const before = sha(legacy);
+test('every older schema version is upgraded in the copy only, with malformed rows kept in quarantine and verified', async () => {
+  // Versions 0 to 3 are built from the SQL fixtures (as the builds of those versions left them), not from the
+  // migration code under test; the current version is covered by every other test here. No fixture exists for v4.
+  for (const version of [0, 1, 2, 3] as const) {
+    const ws = scratch(`amk-mig-v${version}-`);
+    try {
+      const home = join(ws.dir, 'home');
+      const dataRoot = testDataRoot(home);
+      const repo = firstUseRepo(join(ws.dir, 'repo'));
+      const legacy = join(ws.dir, `legacy-v${version}.db`);
+      const db = new DatabaseSync(legacy);
+      db.exec(readFileSync(join(FIXTURES, 'seed-v1.sql'), 'utf8'));
+      if (version >= 2) db.exec(readFileSync(join(FIXTURES, 'step-v2.sql'), 'utf8'));
+      if (version >= 3) db.exec(readFileSync(join(FIXTURES, 'step-v3.sql'), 'utf8'));
+      db.exec(`PRAGMA user_version = ${version}`);
+      db.close();
+      const before = { sha: sha(legacy), stat: statSync(legacy) };
 
-    const report = applyIdentityMigration({ cwd: repo.root, dataRoot, legacyDatabase: legacy, map: ['fixture'] });
-    assert.equal(report.status, 'migrated');
-    // seed-v1 holds 2 sessions and 6 observations; the upgrade quarantines 3 observations whole, one embedding and one summary.
-    assert.deepEqual(report.moved, { sessions: 2, observations: 3, quarantine: 5, summaryHistory: 0 });
-    assert.equal(sha(legacy), before, 'the old-schema legacy file was upgraded in place');
-    const version = new DatabaseSync(legacy, { readOnly: true });
-    assert.equal((version.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 1);
-    version.close();
+      const report = applyIdentityMigration({ cwd: repo.root, dataRoot, legacyDatabase: legacy, map: ['fixture'] });
+      assert.equal(report.status, 'migrated', `v${version}`);
+      // The seed holds 2 sessions and 6 observations; the upgrade quarantines 3 observations whole, one embedding and one summary.
+      assert.deepEqual(report.moved, { sessions: 2, observations: 3, quarantine: 5, summaryHistory: 0 }, `v${version}`);
+      assert.equal(report.sourcePreserved, true, `v${version}`);
+      assert.equal(sha(legacy), before.sha, `v${version}: the legacy file was upgraded in place`);
+      assert.equal(statSync(legacy).mtimeMs, before.stat.mtimeMs, `v${version}: the legacy file was touched`);
+      assert.equal(existsSync(`${legacy}-wal`) || existsSync(`${legacy}-journal`), false, `v${version}: a journal was created beside the legacy file`);
+      const check = new DatabaseSync(legacy, { readOnly: true });
+      assert.equal((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, version);
+      check.close();
+      assert.equal(sha(report.backup.path), before.sha, `v${version}: the backup is not the legacy file`);
+    } finally {
+      ws.cleanup();
+    }
+  }
+});
+
+test('a legacy database another process is still writing (changes only in its -wal) is refused, and left as it is', async () => {
+  const f = await fixture('amk-mig-live-wal-');
+  const writer = new DatabaseSync(f.legacy);
+  try {
+    writer.exec('PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;');
+    writer.exec(`UPDATE observations SET title = title || ' (edited)' WHERE id = (SELECT MIN(id) FROM observations)`);
+    const before = { main: sha(f.legacy), wal: sha(`${f.legacy}-wal`) };
+    const dry = run(['migrate-identity'], f.root, f.home);
+    const plan = JSON.parse(dry.stdout || '{}') as { apply?: { ready: boolean } };
+    assert.ok(dry.status !== 0 || plan.apply?.ready === false, `the dry run did not report the live -wal: ${dry.stdout} ${dry.stderr}`);
+    assert.throws(() => applyIdentityMigration({ cwd: f.root, dataRoot: f.dataRoot }), /-wal/);
+    assert.equal(sha(f.legacy), before.main, 'the legacy file changed');
+    assert.equal(sha(`${f.legacy}-wal`), before.wal, 'the legacy -wal changed');
+    assert.equal(existsSync(join(f.dataRoot, 'projects', `${f.projectId}.db`)), false);
   } finally {
-    ws.cleanup();
+    writer.close();
+    f.ws.cleanup();
   }
 });
 
@@ -482,7 +513,7 @@ test('a run killed after linking is finished by the next run; one killed before 
   }
 });
 
-test('a run killed by SIGKILL while holding the lock leaves no stale lock, and the next run migrates', { skip: process.platform === 'win32' && 'POSIX signal' }, async () => {
+test('a run killed by SIGKILL while holding the lock leaves no stale lock, and the next run migrates', async () => {
   const f = await fixture('amk-mig-sigkill-');
   try {
     const legacyBefore = sha(f.legacy);
@@ -492,7 +523,8 @@ applyIdentityMigration({ cwd: ${JSON.stringify(f.root)}, dataRoot: ${JSON.string
   fault: (at) => { if (at === 'backed-up') process.kill(process.pid, 'SIGKILL'); } });
 `);
     const killed = spawnSync(process.execPath, [script], { cwd: f.root, env: cleanEnv(f.home), encoding: 'utf8' });
-    assert.equal(killed.signal, 'SIGKILL');
+    // POSIX reports the signal; on Windows the process is terminated with no signal and a non-zero status.
+    if (process.platform === 'win32') assert.notEqual(killed.status, 0); else assert.equal(killed.signal, 'SIGKILL');
     assert.equal(lockIsFree(f), true, 'a killed run left its lock held');
     assert.equal(existsSync(join(f.dataRoot, 'projects', `${f.projectId}.db`)), false);
 
@@ -560,7 +592,7 @@ test('a migration is refused, changing nothing, while an agent has the project o
   }
 });
 
-test('an agent in another process blocks the migration until it ends, even when it is killed', { skip: process.platform === 'win32' && 'POSIX signal' }, async () => {
+test('an agent in another process blocks the migration until it ends, even when it is killed', async () => {
   const f = await fixture('amk-mig-agent-proc-');
   const openModule = pathToFileURL(resolve(import.meta.dirname, '../../dist/src/runtime/open-project.js')).href;
   const agent = spawn(process.execPath, ['--input-type=module', '-e', `import { openProjectMemory } from ${JSON.stringify(openModule)};
@@ -706,6 +738,39 @@ test('an existing backup is never overwritten, and a linked backup folder is ref
     assert.deepEqual(filesIn(join(g.dataRoot, 'projects')), []);
   } finally {
     g.ws.cleanup();
+  }
+});
+
+test('a backup or discarded folder owned by another user stops the migration, and nothing is written into it (non-root in CI)', { skip: foreignOwnerUnavailable() ?? false }, async () => {
+  for (const which of ['backups', 'discarded'] as const) {
+    const f = await fixture(`amk-mig-foreign-${which}-`);
+    try {
+      const legacyBefore = sha(f.legacy);
+      let replace = false;
+      if (which === 'discarded') {
+        closeOpened(openProjectMemory({ cwd: f.root, dataRoot: f.dataRoot, warn: () => {} }));
+        replace = true;
+      }
+      const folder = which === 'backups' ? join(f.dataRoot, 'backups', f.projectId) : join(f.dataRoot, 'discarded');
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      chmodSync(folder, 0o700);
+      const destination = join(f.dataRoot, 'projects', `${f.projectId}.db`);
+      const destinationBefore = existsSync(destination) ? sha(destination) : null;
+      const given = giveToAnotherUser(folder);
+      try {
+        assert.throws(() => applyIdentityMigration({ cwd: f.root, dataRoot: f.dataRoot, replaceEmptyDestination: replace }),
+          /BACKUP_NOT_PRIVATE: .*it is owned by another user/, `${which} (${given.runner})`);
+      } finally {
+        given.restore();
+      }
+      assert.deepEqual(filesIn(folder), [], `${which}: something was written into a folder we do not own`);
+      assert.equal(existsSync(destination) ? sha(destination) : null, destinationBefore, `${which}: the destination changed`);
+      assert.equal(readLedger(f.dataRoot).entries.some((entry) => entry.status === 'complete'), false, `${which}: recorded as complete`);
+      assert.equal(sha(f.legacy), legacyBefore, `${which}: the legacy file changed`);
+      assert.equal(lockIsFree(f), true, `${which}: the lock was kept`);
+    } finally {
+      f.ws.cleanup();
+    }
   }
 });
 
