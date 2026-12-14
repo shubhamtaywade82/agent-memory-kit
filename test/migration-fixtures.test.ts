@@ -34,12 +34,13 @@ function readSql(name: string): string {
 }
 
 /** Builds a database as a build at `version` left it: the v1 schema and rows, each later schema step, then user_version. */
-function buildPreviousVersion(path: string, version: 0 | 1 | 2 | 3, extraSql = ''): void {
+function buildPreviousVersion(path: string, version: 0 | 1 | 2 | 3 | 4, extraSql = ''): void {
   const db = new DatabaseSync(path);
   try {
     db.exec(readSql('seed-v1.sql'));
     if (version >= 2) db.exec(readSql('step-v2.sql'));
     if (version >= 3) db.exec(readSql('step-v3.sql'));
+    if (version >= 4) db.exec(readSql('step-v4.sql'));
     if (extraSql) db.exec(extraSql);
     db.exec(`PRAGMA user_version = ${version}`);
   } finally {
@@ -56,7 +57,7 @@ function userVersion(path: string): number {
   }
 }
 
-for (const version of [0, 1, 2, 3] as const) {
+for (const version of [0, 1, 2, 3, 4] as const) {
   test(`AMK-003: a schema ${version} database migrates to ${CURRENT_VERSION} and keeps every healthy row`, () => {
     const ws = workspace();
     try {
@@ -90,6 +91,31 @@ for (const version of [0, 1, 2, 3] as const) {
     }
   });
 }
+
+test('a schema 4 database gets only migration 5: its quarantine is kept as it was, and nothing is quarantined twice', () => {
+  const ws = workspace();
+  try {
+    buildPreviousVersion(ws.path, 4);
+    new MemoryStore(ws.path).close();
+    const db = new DatabaseSync(ws.path, { readOnly: true });
+    try {
+      assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, CURRENT_VERSION);
+      const rows = db.prepare('SELECT source_table, source_id, quarantined_at FROM quarantine ORDER BY id').all() as Array<Record<string, string>>;
+      assert.deepEqual(rows.map((row) => `${row.source_table}:${row.source_id}`),
+        ['sessions:s-bad-summary', 'observations:2', 'observations:3', 'observations:4', 'observations:5']);
+      assert.ok(rows.every((row) => row.quarantined_at === '2026-12-08T15:00:00.000Z'), 'migration 4 ran again on a schema 4 database');
+      const history = db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name LIKE 'session_summary_history%' ORDER BY name").all() as Array<{ name: string }>;
+      assert.deepEqual(history.map((row) => row.name), ['session_summary_history', 'session_summary_history_by_session']);
+      assert.equal(Number((db.prepare('SELECT COUNT(*) AS n FROM session_summary_history').get() as { n: unknown }).n), 0);
+      assert.equal(Number((db.prepare('PRAGMA foreign_key_check').all() as unknown[]).length), 0);
+      assert.equal((db.prepare('PRAGMA integrity_check').get() as { integrity_check: string }).integrity_check, 'ok');
+    } finally {
+      db.close();
+    }
+  } finally {
+    ws.cleanup();
+  }
+});
 
 test('AMK-003: stats reports quarantined records by table and reason, so the count is visible to operators', () => {
   const ws = workspace();
