@@ -7,6 +7,7 @@ import type {
   ToolEventInput,
 } from '../core/types.js';
 import { estimateTokens } from '../core/token-estimator.js';
+import { parseProviderUrl, postJson, providerFailure, type ProviderDestination } from './secure-http.js';
 
 const ALLOWED_TYPES = new Set<ObservationType>([
   'decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change', 'security_alert', 'test', 'other',
@@ -66,33 +67,39 @@ function nextStepsFrom(observations: Observation[]): string[] {
 }
 
 export interface OpenAICompatibleOptions {
+  /** https, or http for a loopback host only. No credentials, query or fragment. */
   baseUrl: string;
   model: string;
+  /** Sent as a bearer token to the origin of baseUrl and nowhere else. Redirects are refused. */
   apiKey?: string;
   timeoutMs?: number;
+  /** Accept loopback, RFC 1918, ULA and CGNAT addresses for a remote name (a trusted local deployment). */
+  allowPrivateNetwork?: boolean;
 }
 
 /** Calls an OpenAI-compatible chat-completions endpoint (including Ollama's /v1 endpoint). */
 export class OpenAICompatibleCompressor implements ObservationCompressor {
-  constructor(private readonly options: OpenAICompatibleOptions) {}
+  private readonly destination: ProviderDestination;
+
+  constructor(private readonly options: OpenAICompatibleOptions) {
+    this.destination = parseProviderUrl(options.baseUrl, { allowPrivateNetwork: options.allowPrivateNetwork === true });
+  }
 
   private async complete(system: string, user: string): Promise<string> {
-    const response = await fetch(`${this.options.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        ...(this.options.apiKey ? { authorization: `Bearer ${this.options.apiKey}` } : {}),
-      },
-      body: JSON.stringify({
+    let payload: unknown;
+    try {
+      payload = await postJson(this.destination, '/chat/completions', {
         model: this.options.model,
         temperature: 0.1,
         response_format: { type: 'json_object' },
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-      }),
-      signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
-    });
-    if (!response.ok) throw new Error(`Compressor request failed (${response.status}): ${await response.text()}`);
-    const payload: unknown = await response.json();
+      }, {
+        ...(this.options.apiKey ? { credential: this.options.apiKey } : {}),
+        timeoutMs: this.options.timeoutMs ?? 30_000,
+      });
+    } catch (error) {
+      throw providerFailure('Compressor request failed', error);
+    }
     if (!payload || typeof payload !== 'object') throw new Error('Compressor returned an invalid response');
     const choices = (payload as { choices?: Array<{ message?: { content?: unknown } }> }).choices;
     const content = choices?.[0]?.message?.content;
