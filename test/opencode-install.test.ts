@@ -50,7 +50,7 @@ test('install opencode writes the plugin and the MCP entry, and gitignores both 
   }
 });
 
-test('the plugin names this checkout and the compiled hook, and carries the kit marker', () => {
+test('the plugin names the compiled hook, carries the kit marker, and pins no project or database', () => {
   const p = project();
   try {
     installHost('opencode', p.root);
@@ -58,7 +58,9 @@ test('the plugin names this checkout and the compiled hook, and carries the kit 
     assert.ok(text.startsWith(`// ${OPENCODE_PLUGIN_MARKER}.`));
     assert.ok(text.includes(JSON.stringify(opencodeHookScriptPath())));
     assert.ok(text.includes(JSON.stringify(process.execPath)));
-    assert.ok(text.includes(JSON.stringify(p.root)));
+    // The hook resolves the project from the directory OpenCode reports, so the plugin pins neither a project nor a database.
+    assert.ok(!text.includes(JSON.stringify(p.root)));
+    assert.doesNotMatch(text, /AGENT_MEMORY_/);
   } finally {
     p.cleanup();
   }

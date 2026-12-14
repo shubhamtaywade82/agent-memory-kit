@@ -10,23 +10,26 @@ import {
   type JSONRPCMessage,
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
-import { createMemoryFromEnv } from '../factory.js';
 import type { MemoryService } from '../core/memory-service.js';
 import { safeStringify } from '../core/redaction.js';
 import { wrapEvidence } from '../core/evidence.js';
-import { resolveProjectRoot } from '../core/project-identity.js';
+import { openProjectMemory } from '../runtime/open-project.js';
 
 // Set to "true" to expose retrieval only. The write tools are then neither listed nor callable, and the database is
 // opened read-only: no file is created and no schema migration runs (R5, TH-6).
 const readOnly = process.env.AGENT_MEMORY_MCP_READ_ONLY === 'true';
-const defaultProjectId = process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(process.cwd());
 
-// A store that cannot be opened safely is reported on every tool call with its named error, and never replaced by an
-// empty store. The server still answers the protocol, so the host can show why memory is unavailable.
+// The project is resolved once, from the working directory's marker and this machine's binding (R6). The environment
+// cannot choose it. A project that cannot be resolved, or a store that cannot be opened safely, is reported on every
+// tool call with its named error and never replaced by an empty store. The server still answers the protocol, so the
+// host can show why memory is unavailable.
 let memory: MemoryService | undefined;
+let defaultProjectId = '';
 let openFailure: unknown;
 try {
-  memory = createMemoryFromEnv({ readOnly });
+  const opened = openProjectMemory({ cwd: process.cwd(), readOnly });
+  memory = opened.memory;
+  defaultProjectId = opened.identity.projectId;
 } catch (error) {
   openFailure = error;
   process.stderr.write(`agent-memory: ${error instanceof Error ? error.message : 'memory could not be opened'}\n`);
@@ -145,6 +148,7 @@ function toolDefinitions() {
  * that scope, but it cannot select another project. Anything else is rejected, including non-string values.
  */
 function resolveProjectId(args: Args): string {
+  mem();
   if (args.projectId === undefined || args.projectId === '') return defaultProjectId;
   if (args.projectId === defaultProjectId) return defaultProjectId;
   throw new Error(`projectId does not match this server's project scope`);

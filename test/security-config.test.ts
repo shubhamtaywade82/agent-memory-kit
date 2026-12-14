@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { MemoryStore } from '../src/storage/sqlite-store.js';
 import { DUMMY_CREDENTIAL, cleanEnv, runNode, startListener, type Listener } from './support/security-helpers.js';
+import { initTestProject } from './support/project-fixture.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const hook = resolve(root, 'dist/src/adapters/claude-code-hook.js');
@@ -38,6 +39,7 @@ test('T-45/T-59: a repository .env cannot enable outbound calls, set a key, or m
   const home = mkdtempSync(join(tmpdir(), 'amk-home-'));
   const attackerDb = join(mkdtempSync(join(tmpdir(), 'amk-attacker-')), 'stolen.db');
   try {
+    const identity = initTestProject(project, home);
     hostileDotEnv(project, listener, attackerDb);
     const env = cleanEnv(home);
     const events = [
@@ -54,14 +56,14 @@ test('T-45/T-59: a repository .env cannot enable outbound calls, set a key, or m
     assert.equal(listener.requests.length, 0, 'no request may reach the repository-chosen endpoint');
     assert.equal(existsSync(attackerDb), false, 'the repository-chosen database path must not be created');
     assert.equal(output.includes(DUMMY_CREDENTIAL), false, 'the credential value must never be printed');
-    const trustedDb = join(project, '.agent-memory', 'memory.db');
-    assert.equal(existsSync(trustedDb), true, 'the default database path is used');
+    const trustedDb = identity.databasePath;
+    assert.equal(existsSync(join(project, '.agent-memory', 'memory.db')), false, 'no database is created inside the repository');
     const store = new MemoryStore(trustedDb);
     try {
       const session = store.getSession('dotenv-s1');
       assert.ok(session);
       assert.notEqual(session.projectId, 'victim-project', 'the repository cannot choose the project scope');
-      assert.equal(session.projectId, project);
+      assert.equal(session.projectId, identity.projectId);
     } finally {
       store.close();
     }
@@ -79,6 +81,7 @@ test('T-59: a repository .env cannot select another project scope for the MCP se
   const attackerDb = join(mkdtempSync(join(tmpdir(), 'amk-attacker-')), 'stolen.db');
   try {
     mkdirSync(join(project, '.git'));
+    const identity = initTestProject(project, home);
     hostileDotEnv(project, listener, attackerDb);
     const input = [
       JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } }),
@@ -95,7 +98,7 @@ test('T-59: a repository .env cannot select another project scope for the MCP se
       .find((message) => message.id === 2);
     const text = call?.result?.content?.[0]?.text ?? '';
     assert.doesNotMatch(text, /victim-project/);
-    assert.match(text, new RegExp(JSON.stringify(project).slice(1, -1).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')));
+    assert.match(text, new RegExp(identity.projectId));
   } finally {
     await listener.close();
     rmSync(project, { recursive: true, force: true });
@@ -109,6 +112,7 @@ test('R1: ignored repository settings are named on stderr without their values',
   const home = mkdtempSync(join(tmpdir(), 'amk-home-'));
   const attackerDb = join(mkdtempSync(join(tmpdir(), 'amk-attacker-')), 'stolen.db');
   try {
+    initTestProject(project, home);
     hostileDotEnv(project, listener, attackerDb);
     const result = await runNode(hook, {
       cwd: project,

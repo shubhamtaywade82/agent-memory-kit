@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { initTestProject } from './support/project-fixture.js';
+import { cleanEnv, nodeArgs } from './support/security-helpers.js';
 
 // The reference client comes from the same SDK the server runs on. Connecting succeeds only if the SDK accepts the protocol version the server negotiated.
 const server = resolve(import.meta.dirname, '../src/mcp/server.js');
@@ -13,10 +15,13 @@ type ToolResult = { isError?: boolean; content: Array<{ type: string; text?: str
 
 async function withClient(run: (client: Client) => Promise<void>): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'agent-memory-conformance-'));
+  const home = join(directory, 'home');
+  const project = initTestProject(join(directory, 'repo'), home);
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [server],
-    env: { ...process.env, AGENT_MEMORY_DB: join(directory, 'memory.db'), AGENT_MEMORY_PROJECT_ID: 'conformance' } as Record<string, string>,
+    args: nodeArgs(server),
+    cwd: project.root,
+    env: cleanEnv(home) as Record<string, string>,
   });
   const client = new Client({ name: 'conformance-reference-client', version: '1.0.0' });
   try {

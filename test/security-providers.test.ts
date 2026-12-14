@@ -16,6 +16,7 @@ import { OllamaEmbeddingProvider } from '../src/providers/embeddings.js';
 import { classifyAddress, parseProviderUrl, postJson, type Resolver } from '../src/providers/secure-http.js';
 import { loadUserConfig } from '../src/config/user-config.js';
 import { DUMMY_CREDENTIAL, cleanEnv, runNode, startListener } from './support/security-helpers.js';
+import { initTestProject } from './support/project-fixture.js';
 
 const root = resolve(import.meta.dirname, '../..');
 const hook = resolve(root, 'dist/src/adapters/claude-code-hook.js');
@@ -97,8 +98,9 @@ test('R2: a loopback provider named in the user configuration is used, and its k
       summarization: { provider: 'local-chat', model: 'test-model' },
       embeddings: { provider: 'local-embed', model: 'test-embed' },
     });
-    const database = join(project, 'memory.db');
-    const env = cleanEnv(home, { AGENT_MEMORY_DB: database, AGENT_MEMORY_PROJECT_ID: 'user-config', [KEY_ENV]: DUMMY_CREDENTIAL });
+    const identity = initTestProject(project, home);
+    const database = identity.databasePath;
+    const env = cleanEnv(home, { [KEY_ENV]: DUMMY_CREDENTIAL });
     for (const event of [
       { hook_event_name: 'SessionStart', session_id: 'cfg-s1', cwd: project, user_prompt: 'p' },
       { hook_event_name: 'PostToolUse', session_id: 'cfg-s1', cwd: project, tool_name: 'Edit', tool_input: { file_path: 'a.ts' }, tool_response: 'ok' },
@@ -114,7 +116,7 @@ test('R2: a loopback provider named in the user configuration is used, and its k
     assert.equal(embedder.requests[0]?.authorization, undefined, 'T-48: a key is never sent to another provider');
     const store = new MemoryStore(database);
     try {
-      assert.equal(store.recentObservations('user-config', 5)[0]?.title, 'Provider title');
+      assert.equal(store.recentObservations(identity.projectId, 5)[0]?.title, 'Provider title');
     } finally {
       store.close();
     }

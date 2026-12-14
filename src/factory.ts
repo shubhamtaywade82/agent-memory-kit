@@ -58,6 +58,15 @@ function readUserConfig(path: string, warn: (line: string) => void): UserConfig 
  *   only to that provider's origin (DM-10).
  */
 export function createMemoryFromEnv(options: CreateMemoryOptions = {}): MemoryService {
+  return createMemory({ ...options, databasePath: process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db' });
+}
+
+/**
+ * Builds the memory service over an explicit database file. The MCP server, the hooks and the CLI call this with the
+ * database their project identity resolved to (see runtime/open-project.ts); `createMemoryFromEnv` remains for library
+ * callers that choose the file themselves.
+ */
+export function createMemory(options: CreateMemoryOptions & { databasePath: string }): MemoryService {
   const warn = options.warn ?? ((line: string) => { process.stderr.write(`${line}\n`); });
   warnAboutRepositoryEnv(process.cwd());
   const configPath = options.userConfigPath ?? defaultUserConfigPath();
@@ -66,8 +75,7 @@ export function createMemoryFromEnv(options: CreateMemoryOptions = {}): MemorySe
     warnOnce('legacy-env', `agent-memory: ignored ${legacy.join(', ')} from the environment. Model providers are configured only in ${configPath} (see docs/configuration.md).`, warn);
   }
 
-  const databasePath = process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db';
-  const store = new MemoryStore(databasePath, { readOnly: options.readOnly === true });
+  const store = new MemoryStore(options.databasePath, { readOnly: options.readOnly === true });
   const config = readUserConfig(configPath, warn);
 
   let compressor: ObservationCompressor = new RuleBasedCompressor();

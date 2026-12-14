@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MemoryStore } from '../src/storage/sqlite-store.js';
 import { StoredRecordError } from '../src/storage/stored-values.js';
+import { scratchProject } from './support/project-fixture.js';
+import { nodeArgs } from './support/security-helpers.js';
 
 // AMK-003. Each previous-version database is built from the SQL fixtures, not from the migration code under test.
 const FIXTURES = fileURLToPath(new URL('../../test/fixtures/', import.meta.url));
@@ -92,14 +94,18 @@ for (const version of [0, 1, 2, 3] as const) {
 test('AMK-003: stats reports quarantined records by table and reason, so the count is visible to operators', () => {
   const ws = workspace();
   try {
-    buildPreviousVersion(ws.path, 1);
-    const result = spawnSync(process.execPath, [CLI, 'stats', '--project', 'fixture'], {
-      encoding: 'utf8',
-      env: { ...process.env, AGENT_MEMORY_DB: ws.path },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const stats = JSON.parse(result.stdout) as { quarantined?: unknown };
-    assert.deepEqual(stats.quarantined, EXPECTED_QUARANTINE);
+    // A v1 database in the place an initialised project's store lives, as an older build of the kit would leave it.
+    const project = scratchProject('amk-migrate-cli-');
+    try {
+      rmSync(project.databasePath);
+      buildPreviousVersion(project.databasePath, 1);
+      const result = spawnSync(process.execPath, nodeArgs(CLI, 'stats'), { encoding: 'utf8', cwd: project.root, env: project.env });
+      assert.equal(result.status, 0, result.stderr);
+      const stats = JSON.parse(result.stdout) as { quarantined?: unknown };
+      assert.deepEqual(stats.quarantined, EXPECTED_QUARANTINE);
+    } finally {
+      project.cleanup();
+    }
   } finally {
     ws.cleanup();
   }

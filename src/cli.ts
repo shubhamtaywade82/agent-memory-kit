@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { resolveProjectRoot } from './core/project-identity.js';
 import { safeStringify } from './core/redaction.js';
 import { HOST_IDS, HOSTS, isHostId } from './integrations/registry.js';
 import {
@@ -24,7 +23,7 @@ function parseArgs(args: string[]): { positional: string[]; options: Record<stri
 }
 
 function help(): void {
-  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nEnvironment:\n  AGENT_MEMORY_DB=.agent-memory/memory.db\n  AGENT_MEMORY_PROJECT_ID=<project scope, defaults to cwd>\n\nModel providers (off by default):\n  ~/.config/agent-memory-kit/config.json (see docs/configuration.md). A repository .env and MEMORY_LLM_* variables are ignored.\n`);
+  process.stdout.write(`Agent Memory Kit\n\nCommands:\n  init                 create .amk-project.json, bind it on this machine, create an empty store\n  reinit               give this checkout a new project id and an empty store (for a fork)\n  rebind               bind this checkout to its marker's existing project (asks in the terminal)\n  session-start --session-id ID --prompt TEXT [--project ID]\n  record --session-id ID --tool TOOL --input TEXT --output TEXT [--project ID]\n  session-end --session-id ID\n  index [--project ID]\n  search --query TEXT [--project ID] [--limit 5]\n  get --ids 1,2,3\n  stats [--project ID]\n  mcp\n  install <${HOST_IDS.join('|')}> [--project PATH]\n  integrations list\n  integrations status [host] [--project PATH]\n  integrations doctor [--project PATH]\n  integrations install <${HOST_IDS.join('|')}|--all-detected> [--project PATH]\n  integrations uninstall <${HOST_IDS.join('|')}> [--project PATH]\n\nProject and database:\n  The project is the id in .amk-project.json, bound to this repository on this machine.\n  Databases live under ~/.local/share/agent-memory-kit. AGENT_MEMORY_DB is ignored;\n  AGENT_MEMORY_PROJECT_ID and --project can only confirm the project, not choose it.\n\nModel providers (off by default):\n  ~/.config/agent-memory-kit/config.json (see docs/configuration.md). A repository .env and MEMORY_LLM_* variables are ignored.\n`);
 }
 
 function printInstallReport(report: InstallReport): void {
@@ -95,6 +94,36 @@ function runIntegrations(subcommand: string, target: string, options: Record<str
   }
 }
 
+/** Asks on the controlling terminal. Refuses without one, so an agent's shell tool cannot answer for the user. */
+async function confirmInTerminal(prompt: string): Promise<boolean> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error('rebind asks for confirmation in an interactive terminal, and none is attached. Run it yourself in a terminal.');
+  }
+  const { createInterface } = await import('node:readline/promises');
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await terminal.question(`${prompt}\nType "rebind" to confirm: `);
+    return answer.trim() === 'rebind';
+  } finally {
+    terminal.close();
+  }
+}
+
+/** init, reinit and rebind: the only ways to create or change a project's identity. None is reachable over MCP. */
+async function runIdentityCommand(command: 'init' | 'reinit' | 'rebind'): Promise<void> {
+  const { initProject, reinitProject, rebindProject } = await import('./identity/resolve.js');
+  if (command === 'rebind') {
+    const result = await rebindProject({ cwd: process.cwd(), confirm: confirmInTerminal });
+    process.stdout.write(`${result.message}\n`);
+    return;
+  }
+  const created = command === 'init' ? initProject({ cwd: process.cwd() }) : reinitProject({ cwd: process.cwd() });
+  process.stdout.write(`${command === 'init' ? 'Initialised' : 'Reinitialised'} project ${created.projectId}.\n`);
+  process.stdout.write(`Marker:   ${created.markerPath} (commit this file)\n`);
+  process.stdout.write(`Database: ${created.databasePath} (new and empty)\n`);
+  if (command === 'reinit') process.stdout.write('The previous project id, its binding and its database were not changed.\n');
+}
+
 async function main(): Promise<void> {
   const { positional, options } = parseArgs(process.argv.slice(2));
   const command = positional[0] ?? 'help';
@@ -105,15 +134,17 @@ async function main(): Promise<void> {
     await import('./mcp/server.js');
     return;
   }
-  // Loaded lazily: importing the factory opens node:sqlite, which install and help never need.
-  const { createMemoryFromEnv } = await import('./factory.js');
-  const memory = createMemoryFromEnv();
-  const projectId = options.project ?? process.env.AGENT_MEMORY_PROJECT_ID ?? resolveProjectRoot(process.cwd());
+  if (command === 'init' || command === 'reinit' || command === 'rebind') return runIdentityCommand(command);
+  // Loaded lazily: opening a project imports node:sqlite, which install and help never need.
+  const { openProjectMemory } = await import('./runtime/open-project.js');
+  const opened = openProjectMemory({
+    cwd: process.cwd(),
+    ...(options.project !== undefined ? { expectedProjectId: options.project } : {}),
+  });
+  const { memory } = opened;
+  const projectId = opened.identity.projectId;
   try {
     switch (command) {
-      case 'init':
-        process.stdout.write(`Initialized memory at ${process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db'}\n`);
-        break;
       case 'session-start': {
         const sessionId = options['session-id'] ?? crypto.randomUUID();
         memory.startSession({ sessionId, projectId, prompt: options.prompt ?? 'Session started', cwd: process.cwd(), agent: options.agent ?? 'manual' });

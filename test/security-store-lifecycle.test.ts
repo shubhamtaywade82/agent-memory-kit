@@ -14,6 +14,7 @@ import { MemoryStore } from '../src/storage/sqlite-store.js';
 import { MemoryError } from '../src/core/errors.js';
 import type { NewObservation } from '../src/storage/memory-repository.js';
 import { cleanEnv, runNode } from './support/security-helpers.js';
+import { initTestProject } from './support/project-fixture.js';
 
 const FIXTURES = resolve(import.meta.dirname, '../../test/fixtures');
 const mcp = resolve(import.meta.dirname, '../../dist/src/mcp/server.js');
@@ -154,7 +155,10 @@ test('T-35: a read-only store reads, refuses writes with READ_ONLY, and leaves t
 }));
 
 test('T-35: the MCP server in read-only mode does not migrate the database it serves', () => withDirectory(async (dir) => {
-  const path = join(dir, 'memory.db');
+  const home = join(dir, 'home');
+  const project = initTestProject(join(dir, 'project'), home);
+  const path = project.databasePath;
+  rmSync(path);
   seedV1(path);
   const before = hash(path);
   const input = `${[
@@ -163,8 +167,8 @@ test('T-35: the MCP server in read-only mode does not migrate the database it se
     { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'mem_index', arguments: {} } },
   ].map((message) => JSON.stringify(message)).join('\n')}\n`;
   const result = await runNode(mcp, {
-    cwd: dir, input,
-    env: cleanEnv(dir, { AGENT_MEMORY_DB: path, AGENT_MEMORY_PROJECT_ID: 'fixture', AGENT_MEMORY_MCP_READ_ONLY: 'true' }),
+    cwd: project.root, input,
+    env: cleanEnv(home, { AGENT_MEMORY_MCP_READ_ONLY: 'true' }),
   });
   assert.equal(hash(path), before, 'the read-only server changed the database file');
   assert.equal(snapshot(path).version, 1);

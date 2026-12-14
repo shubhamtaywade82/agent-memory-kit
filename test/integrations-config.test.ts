@@ -119,12 +119,11 @@ test('planClaudeCodeHooks refuses a non-object hooks value before anything is wr
   });
 });
 
-test('serverSpec pins the project, the absolute database path and the current Node binary', () => {
+test('serverSpec names the current Node binary and sets no project or database (R6: the server resolves them)', () => {
   withTempDir((dir) => {
     const spec = serverSpec(dir);
     assert.equal(spec.command, process.execPath);
-    assert.equal(spec.env.AGENT_MEMORY_PROJECT_ID, dir);
-    assert.equal(spec.env.AGENT_MEMORY_DB, join(dir, '.agent-memory', 'memory.db'));
+    assert.deepEqual(spec.env, {});
     assert.match(spec.args[0] ?? '', /mcp[\\/]server\.js$/);
     assert.ok(existsSync(spec.args[0] ?? ''), 'the MCP entry point must exist in the build output');
   });

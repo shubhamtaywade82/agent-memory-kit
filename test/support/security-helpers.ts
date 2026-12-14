@@ -63,3 +63,8 @@ export function cleanEnv(home: string, extra: Record<string, string> = {}): Node
   return { ...env, ...extra };
 }
 
+
+/** The data root the kit uses when the test preload points the user scope at `home`. */
+export function testDataRoot(home: string): string {
+  return `${home}/.local/share/agent-memory-kit`;
+}
