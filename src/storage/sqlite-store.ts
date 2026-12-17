@@ -574,6 +574,37 @@ export class MemoryStore implements MemoryRepository {
     return rows.map((row) => ({ sourceTable: row.source_table, reason: row.reason, count: Number(row.count) }));
   }
 
+  recordReviewDecision(observationId: number, projectId: string, decision: 'accepted' | 'rejected' | 'pending', reviewer: string, now?: string): void {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      observation_id INTEGER NOT NULL,
+      project_id TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','pending')),
+      reviewer TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(observation_id, project_id)
+    )`);
+    const createdAt = now ?? new Date().toISOString();
+    this.db.prepare(`INSERT INTO review_decisions (observation_id, project_id, decision, reviewer, created_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(observation_id, project_id) DO UPDATE SET decision = excluded.decision, reviewer = excluded.reviewer, created_at = excluded.created_at`).run(observationId, projectId, decision, reviewer, createdAt);
+  }
+
+  getReviewDecision(observationId: number, projectId: string): { decision: 'accepted' | 'rejected' | 'pending'; reviewer: string; createdAt: string } | null {
+    this.db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      observation_id INTEGER NOT NULL,
+      project_id TEXT NOT NULL,
+      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','pending')),
+      reviewer TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE(observation_id, project_id)
+    )`);
+    const row = this.db.prepare('SELECT decision, reviewer, created_at FROM review_decisions WHERE observation_id = ? AND project_id = ?').get(observationId, projectId) as { decision: string; reviewer: string; created_at: string } | undefined;
+    if (!row) return null;
+    return { decision: row.decision as 'accepted' | 'rejected' | 'pending', reviewer: row.reviewer, createdAt: row.created_at };
+  }
+
   keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[] {
     if (!matchQuery.trim()) return [];
     const rows = this.db.prepare(`SELECT o.id, o.title, o.type, o.created_at,
