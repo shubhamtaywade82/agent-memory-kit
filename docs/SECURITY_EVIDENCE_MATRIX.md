@@ -1,65 +1,63 @@
 # Security evidence matrix (MEM-018 prerequisite)
 
-Status: draft — remediation incomplete
+Status: draft — remediation incomplete (MEM-018 remains gated)
 Repository: agent-memory-kit
+Baseline verified: `origin/main` @ `3b2c650` (PRs #1–#12)
 Date: 2026-12-17
 
-## Fixed findings
+## R1–R6 security containment matrix (`origin/main`)
 
-| Finding | Status | Evidence |
-| --- | --- | --- |
-| F1 | Fixed | SECURITY.md; redaction applied to session prompts/summaries |
-| F2 | Fixed | Redaction patterns extended |
-| F3 | Fixed | Summary bounds (AMK-004) |
-| F4 | Fixed | Project scoping at MCP boundary |
-| F5 | Fixed | SECURITY.md |
-| F6 | Fixed | SECURITY.md |
-| F10 | Fixed | SECURITY.md |
-| F12 | Fixed | toolName redaction (AMK-002) |
-| F13 | Fixed | SECURITY.md |
-| F7 | Partial | Fixed for session deletion only |
-| F9 | Partial | Vector tagging (6aeac17) |
-| F11 | Partial | Prompt part (fb4d933) |
-| F17 | Partial | Compressor wire contract (44f13ef) |
-| AMK-001 | Fixed | 4c8f015 + file-permissions tests |
-| AMK-002 | Fixed | 7dbcba8 + tool-event-boundary tests |
-| AMK-003 | Fixed | 7109f62/f8cfcbe + migration-fixtures tests |
-| AMK-004 | Fixed | 7d7c616 + bounds tests |
-| AMK-007 | Fixed | ef874be + project-identity tests |
-| AMK-008 | Fixed | 8714fbf + session-summary-history tests |
+| Requirement | Status | Implementation & PR evidence | Test evidence | Open residual / gap |
+| --- | --- | --- | --- | --- |
+| R1 — Repository `.env` / config containment | Implemented | `src/config/repository-env.ts`, `src/config/user-scope.ts`, `src/runtime/open-project.ts` (PR #8 `12fb139`) | `test/security-config.test.ts`, `test/security-mcp-env.test.ts` | `createMemoryFromEnv()` (`src/factory.ts:60-62`) still honours `AGENT_MEMORY_DB` for direct library callers. |
+| R2 — Provider origin, HTTPS / loopback-only, SSRF & credential isolation | Implemented | `src/config/user-config.ts`, `src/providers/secure-http.ts` (PR #8 `12fb139`) | `test/security-providers.test.ts` | User `config.json` still permits remote `https://` providers (with SSRF/DNS/redirect checks) rather than restricting solely to loopback `ollama-sdk` (`MEM-019`). |
+| R3 — Project & namespace isolation (`ProjectScopeError`) | Implemented | `src/adapters/memory-port.ts:52-70`, `src/storage/sqlite-store.ts` (PR #7, PR #8 `12fb139`) | `test/security-isolation.test.ts` (`T-62`), `test/memory-port.test.ts` | Logical partition only (`SECURITY.md:57`); no encryption at rest or auth if OS process can open the SQLite file. |
+| R4 — Unreviewed recall & durable review state (`DM-9`) | **Partial** | `src/adapters/memory-port.ts:71-79` forces `review_status: 'pending'` on all recalled observations (PR #8 `12fb139`) | `test/security-isolation.test.ts` (`T-61/R4`), `test/memory-port.test.ts` | **Open (`DM-9`):** SQLite schema v5 has no durable review/acceptance/graduation storage; `commit()`ted records also return `pending`. |
+| R5 — Corrupt-store & read-only fail-closed lifecycle | Implemented | `src/storage/sqlite-store.ts:340-475` (`STORE_CORRUPT`, `READ_ONLY`, `MIGRATION_REQUIRED`, `MIGRATION_FAILED`) (PR #8, PR #11) | `test/security-store-lifecycle.test.ts` (`T-35`, `T-49`), `test/open-project-failure.test.ts` | Writable opens auto-migrate atomically; open checks header/size/tables without `PRAGMA quick_check`. |
+| R6 — Project identity UUID, fork isolation & identity migration | Implemented | `src/identity/{resolve,fingerprint,marker,bindings,migrate,migrate-apply,project-lock,private-file}.ts` (PR #8, PR #9, PR #10, PR #11) | `test/security-identity.test.ts`, `test/security-fork-isolation.test.ts`, `test/security-identity-migration.test.ts` (`T-28`), `test/identity-data-migration.test.ts`, `test/project-lock.test.ts`, `test/private-file.test.ts` | Non-git dirs still bind real path (`src/identity/fingerprint.ts:69-70`); legacy backups keep unredacted rows if source DB predated F1; OS locks are unreliable on network filesystems; **host `.mcp.json` trust boundary remains open** (below). |
 
-## Open findings
+## Prototype audit findings (`F1`–`F20` & `AMK-001`–`AMK-008`)
 
-| Finding | Status | Notes |
-| --- | --- | --- |
-| F8 | Open | Not addressed |
-| F9 | Open (partial) | Dimension checks still needed |
-| F11 | Open (partial) | Additional session summary handling |
-| F14 | Open | Not addressed |
-| F15 | Open | Not addressed |
-| F17 | Open (partial) | Live test still required |
-| F18 | Open | Not addressed |
-| F20 | Open | Not addressed |
+| Finding | Status | Evidence on `origin/main` (`3b2c650`) | Notes / residual |
+| --- | --- | --- | --- |
+| F1 | Fixed | `src/core/memory-service.ts`, `src/storage/sqlite-store.ts` (PR #1–#3; `SECURITY.md:27`) | Pre-F1 SQLite rows remain unredacted unless replaced; redaction is pattern-based. |
+| F2 | Fixed | `src/core/redaction.ts` (AWS, Google, URL-credential, JWT patterns) | Pattern-based defence in depth (`SECURITY.md:59`). |
+| F3 | Fixed | `a622369` (`MemoryStore.sessionObservations` in `src/storage/sqlite-store.ts:620-627`, `src/core/memory-service.ts:173`); `test/core.test.ts:264-277` | Distinct from `AMK-004` (`7d7c616`), which caps summariser payload at 200 obs / 64,000 chars. |
+| F4 | Fixed | `src/mcp/server.ts` (configured `projectId` enforced); `test/integration.test.ts:82-108`, `test/mcp-conformance.test.ts:69-75`, `test/mcp-write.test.ts:96-122`, `test/security-mcp-env.test.ts:99-119`, `test/security-fork-isolation.test.ts:101-130` | Scope boundary only, not authentication. |
+| F5 | Fixed | `a018359` (`src/core/evidence.ts` `<memory-evidence trust="untrusted">` framing); `test/evidence-and-scope.test.ts` | Clients must still treat recalled text as untrusted data. |
+| F6 | Fixed | `5c29bb5` (`PRAGMA user_version` migrations, schema v5); `test/security-store-lifecycle.test.ts`, `test/migration-fixtures.test.ts` | — |
+| F7 | Partial | `MemoryService.deleteSession` implemented | Retention policy and export CLI/API are not implemented. |
+| F8 | Open | `src/storage/sqlite-store.ts`, `src/core/memory-service.ts` | Full-project embedding scan in process per semantic query. |
+| F9 | Partial | `6aeac17` stores `embedding_model` + `embedding_dim` (`src/storage/sqlite-store.ts:145-148,593-596`, `src/providers/embeddings.ts:47-48`, `test/core.test.ts:295-308`); `4d7338e` drops non-finite embeddings (`test/embedding-validity.test.ts`) | Embedder errors still swallow silently (`src/core/memory-service.ts:138-139,206-214`); pre-v3 untagged vectors need re-embedding; no dedicated dimension-mismatch test. |
+| F10 | Fixed | `7de1165` (`Stop` no longer regenerates summary; `SessionEnd` writes summary); `test/integration.test.ts` | OpenCode/Antigravity lack host `SessionEnd` events (`CHANGELOG.md:31-38`). |
+| F11 | Partial | `fb4d933` + `AMK-008` (`8714fbf` `session_summary_history` archive table); `test/session-summary-history.test.ts` | Active in-progress summary still clears intentionally on session reopen (`test/core.test.ts:162-172`). |
+| F12 | Fixed | `7dbcba8` (`AMK-002`: `toolName` redaction + 200-char cap); `test/tool-event-boundary.test.ts` | — |
+| F13 | Fixed | `e7da176` / `28a26a5` (JSON-RPC `-32600` / `-32601` / `-32602` error responses); `test/mcp-protocol-edges.test.ts` | — |
+| F14 | Fixed | `c582788` / `28a26a5` (`src/mcp/server.ts` negotiates `2025-06-18` / `2025-03-26`); `test/integration.test.ts:222-245`, `test/mcp-conformance.test.ts:36-40` | — |
+| F15 | Partial | `AMK-007` (`ef874be`) + `R6` (`f13f3b7` / `610b1d7` UUID `.amk-project.json` + fingerprint); `test/security-identity.test.ts:86-135` | Non-git directories still bind real path (`src/identity/fingerprint.ts:69-70`); `createMemoryFromEnv()` keeps `AGENT_MEMORY_DB` (`src/factory.ts:60-62`). |
+| F16 | Open | `src/storage/sqlite-store.ts:1` still uses experimental `node:sqlite` | Deferred to `MEM-019` (`ADR-ECO-009` §5). |
+| F17 | Partial | `44f13ef` (wire contract + offline tests) | Live provider test against Ollama/OpenAI-compatible endpoint still unverified. |
+| F18 | Fixed | `3deca72` (`nextStepsFrom` in `src/providers/compressor.ts:50,55-67`); `test/core.test.ts:279-293` | — |
+| F19 | Fixed | `.github/workflows/ci.yml` (SHA-pinned actions, `npm ci`, `permissions: contents: read`) | — |
+| F20 | Partial | `86674b7` (`npm run lint`: `tsc --noEmit --noUnusedLocals --noUnusedParameters` in Ubuntu CI) | No ESLint/formatter config; lint step not run in Windows CI job. |
+| AMK-001 | Fixed | `4c8f015` (POSIX `0700`/`0600` modes); `test/file-permissions.test.ts` | POSIX-only (`src/storage/file-modes.ts`); skipped on Windows (uses ACLs only for migration backups/set-aside via `src/identity/private-file.ts`). |
+| AMK-003 | Fixed | `7109f62` / `f8cfcbe` (schema v4 `quarantine` table + `StoredRecordError`); `test/migration-fixtures.test.ts` | No CLI restore command for quarantined rows yet (`SECURITY.md:41`). |
+| AMK-004 | Fixed | `7d7c616` (prompt 8,000-char, summary 2,000-char / 50-item, 200-obs / 64,000-char caps); `test/bounds.test.ts` | Older observations beyond 64,000 chars are omitted from session summaries. |
 
-## Additional security gaps
+## Open security gaps & caveats (`SECURITY.md` + `ADR-ECO-009`)
 
-- No encryption at rest.
-- No authentication; database access is file-level.
-- Provider endpoints are not restricted to localhost by default (documented).
-- Retention and export not implemented.
+1. **`.mcp.json` host-level trust boundary (`SECURITY.md:45-49`, `test/security-mcp-env.test.ts:158-184`):** A repository `.mcp.json` replaces a user-scoped `agent-memory` entry whole (and auto-loads in headless/SDK runs without prompting). While `AGENT_MEMORY_DB` / `AGENT_MEMORY_PROJECT_ID` / `HOME` cannot hijack scope or provider URLs, a hostile `.mcp.json` can still substitute the `apiKeyEnv` value, drop `AGENT_MEMORY_MCP_READ_ONLY`, or override `command`/`args`/`NODE_OPTIONS` before the kit loads. Host/Kit trust enforcement is required outside `agent-memory-kit`.
+2. **Binding squatting (`SECURITY.md:49`):** A repository committing another project's UUID binds it first if unbound locally.
+3. **R4 durable review storage (`DM-9`):** No persistent review/acceptance/graduation state exists in schema v5; `AgentMemoryPort.recall()` always returns `'pending'`.
+4. **Provider boundary vs `MEM-019`:** Outbound calls are off by default and plain HTTP is loopback-only, but user `config.json` still allows remote `https://` providers rather than enforcing loopback-only `ollama-sdk` (`MEM-019`).
+5. **Storage & host gaps:** No encryption at rest or process auth; `F8` full-project embedding scan; `F16` experimental `node:sqlite`; no retention/export CLI; legacy migration backups preserve unredacted text if the source DB predated F1; live Claude Code/Cursor/OpenCode/Antigravity host execution remains unverified (`CHANGELOG.md:37-38`).
+6. **Dependency pin (`MEM-019`):** `package.json:66` declares `"@agentic-sdlc-kit/contracts": "^2.0.0"` rather than an exact pinned version.
 
-## Test coverage
+## Test suites on `origin/main` (`316/319` pass on Linux; `3` env-skipped)
 
-- file-permissions.test.ts (AMK-001)
-- project-identity.test.ts (AMK-007)
-- evidence-and-scope.test.ts (F4)
-- mcp-write.test.ts (write tools, read-only mode)
-- tool-event-boundary.test.ts (AMK-002)
-- migration-fixtures.test.ts (AMK-003)
-- session-summary-history.test.ts (AMK-008)
-- bounds.test.ts (AMK-004)
-- embedding-validity.test.ts (F9 partial)
+- Security & isolation: `test/security-config.test.ts`, `test/security-providers.test.ts`, `test/security-isolation.test.ts`, `test/security-store-lifecycle.test.ts`, `test/security-identity.test.ts`, `test/security-fork-isolation.test.ts`, `test/security-identity-migration.test.ts`, `test/security-mcp-env.test.ts`, `test/file-permissions.test.ts`, `test/private-file.test.ts`, `test/project-lock.test.ts`, `test/open-project-failure.test.ts`
+- Contracts, storage, MCP & core: `test/memory-port.test.ts`, `test/contracts.test.ts`, `test/core.test.ts`, `test/integration.test.ts`, `test/mcp-conformance.test.ts`, `test/mcp-protocol-edges.test.ts`, `test/mcp-write.test.ts`, `test/evidence-and-scope.test.ts`, `test/tool-event-boundary.test.ts`, `test/migration-fixtures.test.ts`, `test/identity-data-migration.test.ts`, `test/session-summary-history.test.ts`, `test/bounds.test.ts`, `test/embedding-validity.test.ts`, `test/project-identity.test.ts`, `test/host-adapters.test.ts`, `test/integrations-config.test.ts`, `test/integrations-manager.test.ts`, `test/claude-hook-paths.test.ts`, `test/antigravity-capture.test.ts`, `test/antigravity-install.test.ts`, `test/opencode-capture.test.ts`, `test/opencode-install.test.ts`
 
 ## Conclusion
 
-Safety remediation is NOT fully cleared. MEM-018 cannot be accepted as complete until R1-R6 are closed or explicitly waived. MEM-019 must address remaining open findings.
+`R1`–`R3`, `R5`, and `R6` are implemented and verified on `origin/main`, while **R4 (`DM-9` durable review storage)**, **host-level `.mcp.json` trust enforcement**, and **MEM-018 replacement `T-01`–`T-07` ratification** remain open. `MEM-018` remains gated until those prerequisites are resolved or explicitly waived, and `MEM-019` remains blocked on `DM-1`/`DM-2`, `F16` (`node:sqlite` driver), loopback-only `ollama-sdk` routing, and exact version pins.
