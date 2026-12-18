@@ -135,7 +135,7 @@ function integrityOk(db: DatabaseSync): boolean {
 interface TableSnapshot { readonly count: number; readonly sha256: string }
 type Snapshot = Readonly<Record<(typeof TABLES)[number], TableSnapshot>> & { readonly orphans: number };
 
-const TABLES = ['sessions', 'observations', 'quarantine', 'session_summary_history'] as const;
+const TABLES = ['sessions', 'observations', 'quarantine', 'session_summary_history', 'review_decisions'] as const;
 
 function columnsWithoutProject(db: DatabaseSync, table: string): string[] {
   return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((row) => row.name).filter((name) => name !== 'project_id');
@@ -217,7 +217,8 @@ function buildStaging(staging: string, selected: readonly string[], projectId: s
     const strays = Number((check.prepare(`SELECT
       (SELECT COUNT(*) FROM sessions WHERE project_id <> ?) + (SELECT COUNT(*) FROM observations WHERE project_id <> ?)
       + (SELECT COUNT(*) FROM quarantine WHERE project_id IS NULL OR project_id <> ?)
-      + (SELECT COUNT(*) FROM session_summary_history WHERE project_id <> ?) AS n`).get(projectId, projectId, projectId, projectId) as { n: unknown }).n);
+      + (SELECT COUNT(*) FROM session_summary_history WHERE project_id <> ?)
+      + (SELECT COUNT(*) FROM review_decisions WHERE project_id <> ?) AS n`).get(projectId, projectId, projectId, projectId, projectId) as { n: unknown }).n);
     if (strays !== 0) throw failed(`the new store still holds ${strays} row(s) of other projects.`);
     if (!sameSnapshot(expected, actual)) {
       const detail = TABLES.map((table) => `${table} ${expected[table].count}->${actual[table].count}`).join(', ');

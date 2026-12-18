@@ -1,5 +1,7 @@
 // Shared helpers for the security regression tests. Not a test file: node --test runs only *.test.js.
 
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -67,4 +69,9 @@ export function cleanEnv(home: string, extra: Record<string, string> = {}): Node
 /** The data root the kit uses when the test preload points the user scope at `home`. */
 export function testDataRoot(home: string): string {
   return `${home}/.local/share/agent-memory-kit`;
+}
+
+/** SHA-256 hex digest of a file on disk for read-only / fail-closed assertions. */
+export function fileSha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
 }

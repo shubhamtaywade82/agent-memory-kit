@@ -14,7 +14,7 @@ import { nodeArgs } from './support/security-helpers.js';
 // AMK-003. Each previous-version database is built from the SQL fixtures, not from the migration code under test.
 const FIXTURES = fileURLToPath(new URL('../../test/fixtures/', import.meta.url));
 const CLI = fileURLToPath(new URL('../src/cli.js', import.meta.url));
-const CURRENT_VERSION = 5;
+const CURRENT_VERSION = 6;
 
 // What the migration must quarantine from seed-v1.sql. Every previous version starts from the same seed rows.
 const EXPECTED_QUARANTINE = [
@@ -34,13 +34,14 @@ function readSql(name: string): string {
 }
 
 /** Builds a database as a build at `version` left it: the v1 schema and rows, each later schema step, then user_version. */
-function buildPreviousVersion(path: string, version: 0 | 1 | 2 | 3 | 4, extraSql = ''): void {
+function buildPreviousVersion(path: string, version: 0 | 1 | 2 | 3 | 4 | 5, extraSql = ''): void {
   const db = new DatabaseSync(path);
   try {
     db.exec(readSql('seed-v1.sql'));
     if (version >= 2) db.exec(readSql('step-v2.sql'));
     if (version >= 3) db.exec(readSql('step-v3.sql'));
     if (version >= 4) db.exec(readSql('step-v4.sql'));
+    if (version >= 5) db.exec(readSql('step-v5.sql'));
     if (extraSql) db.exec(extraSql);
     db.exec(`PRAGMA user_version = ${version}`);
   } finally {
@@ -57,7 +58,7 @@ function userVersion(path: string): number {
   }
 }
 
-for (const version of [0, 1, 2, 3, 4] as const) {
+for (const version of [0, 1, 2, 3, 4, 5] as const) {
   test(`AMK-003: a schema ${version} database migrates to ${CURRENT_VERSION} and keeps every healthy row`, () => {
     const ws = workspace();
     try {
