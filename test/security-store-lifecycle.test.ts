@@ -122,7 +122,7 @@ test('T-49: a store whose schema version claims tables it does not have is repor
 test('a new database is created only where no file exists, with nothing left behind', () => withDirectory((dir) => {
   const path = join(dir, 'state', 'memory.db');
   new MemoryStore(path).close();
-  assert.equal(snapshot(path).version, 5);
+  assert.equal(snapshot(path).version, 6);
   const leftovers = readdirSync(join(dir, 'state')).filter((name) => name.includes('.creating-'));
   assert.deepEqual(leftovers, []);
 }));

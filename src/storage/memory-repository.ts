@@ -1,4 +1,4 @@
-import type { KeywordCandidate, Observation, ObservationDraft, Session, SessionInput, SessionSummary } from '../core/types.js';
+import type { KeywordCandidate, Observation, ObservationDraft, ReviewDecision, ReviewDecisionStatus, Session, SessionInput, SessionSummary } from '../core/types.js';
 
 export interface NewObservation {
   sessionId: string;
@@ -31,4 +31,6 @@ export interface MemoryRepository {
   lastSummary(projectId: string): Session | null;
   tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number };
   quarantineSummary(): Array<{ sourceTable: string; reason: string; count: number }>;
+  recordReviewDecision(observationId: number, projectId: string, decision: ReviewDecisionStatus, reviewer: string, now?: string): void;
+  getReviewDecision(observationId: number, projectId: string): ReviewDecision | null;
 }

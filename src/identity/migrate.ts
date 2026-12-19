@@ -79,7 +79,7 @@ export function storeInUse(path: string): boolean {
   return existsSync(`${path}-wal`) || existsSync(`${path}-shm`) || existsSync(`${path}-journal`);
 }
 
-const RECORD_TABLES = ['sessions', 'observations', 'quarantine', 'session_summary_history'] as const;
+const RECORD_TABLES = ['sessions', 'observations', 'quarantine', 'session_summary_history', 'review_decisions'] as const;
 
 /** Total rows in a store's record tables. Reads without writing. */
 export function countRecords(path: string): number {
