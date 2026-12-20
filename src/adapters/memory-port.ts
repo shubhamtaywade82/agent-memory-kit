@@ -68,45 +68,34 @@ export class AgentMemoryPort implements MemoryPort {
     );
     // Defence in depth at the storage boundary: a row from another project is never returned.
     if (obs.some((o) => o.projectId !== projectId)) throw new ProjectScopeError();
-    // Every record is 'pending' (TH-4). Storage keeps no review state yet, and the fields that would hint at
-    // provenance (tool name, session id) are caller-controlled through mem_record and hooks, so a captured
-    // observation must never be presented as reviewed. Reviewed status needs durable review storage (DM-9).
+    // Unreviewed captured observations have no row in review_decisions and always default to 'pending' (TH-4, DM-9);
+    // durable decisions come exclusively from storage rather than caller-supplied toolName or sessionId fields.
     return obs.map((o) => ({
       id: String(o.id),
       summary: o.title + (o.narrative ? `\n${o.narrative}` : ''),
       created_at: o.createdAt,
-      review_status: 'pending',
+      review_status: this.opts.repository.getReviewDecision(o.id, projectId)?.decision ?? 'pending',
     }));
   }
 
   async commit(record: VerifiedMemoryRecord): Promise<void> {
-    // Boundary rejection: a record that changes under redaction carried
-    // a secret. The kit verified the record, but a secret never lands.
+    // Reject at the boundary before creating any session/observation rows if redaction alters the summary.
     if (redactSensitiveText(record.summary) !== record.summary) {
       throw new Error('MemoryPort commit refused: summary contains a redacted secret');
     }
     const projectId = this.opts.projectId;
     const now = record.created_at || new Date().toISOString();
     const sessionId = `memory-port-${projectId}`;
-    // addObservation requires the session to exist (foreign key).
-    this.opts.repository.startSession(
-      { sessionId, projectId, prompt: record.summary.slice(0, 200) },
-      now,
-    );
-    this.opts.repository.addObservation({
+    this.opts.repository.startSession({ sessionId, projectId, prompt: record.summary.slice(0, 200) }, now);
+    const created = this.opts.repository.addObservation({
       sessionId,
       projectId,
       toolName: 'memory-port',
-      draft: {
-        type: 'decision',
-        title: record.summary.slice(0, 200),
-        narrative: record.summary,
-        facts: [],
-        files: [],
-      },
+      draft: { type: 'decision', title: record.summary.slice(0, 200), narrative: record.summary, facts: [], files: [] },
       rawTokens: 0,
       tokens: 0,
       createdAt: now,
     });
+    this.opts.repository.recordReviewDecision(created.id, projectId, record.review_status, 'memory-port', now);
   }
 }

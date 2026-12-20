@@ -39,8 +39,8 @@ describe('AgentMemoryPort', () => {
     const records = await port.recall({ query: 'authentication bypass session' });
     assert.equal(records.length, 1);
     assert.match(records[0]!.summary, /authentication bypass/);
-    // Recall reports 'pending' until storage keeps review state (TH-4): provenance cannot be proven today.
-    assert.equal(records[0]!.review_status, 'pending');
+    // Durable review decisions stored in review_decisions (R4, DM-9) survive across commit and recall.
+    assert.equal(records[0]!.review_status, 'accepted');
     assert.ok(records[0]!.id.length > 0);
     assert.equal(records[0]!.created_at, '2026-12-12T10:00:00Z');
     store.close();
@@ -107,7 +107,7 @@ describe('AgentMemoryPort', () => {
 
     const records = await port.recall({ query: 'caching' });
     assert.ok(records.length >= 1);
-    assert.ok(records.every((r) => r.review_status === 'pending'));
+    assert.ok(records.every((r) => r.review_status === 'accepted'));
     store.close();
   });
 });

@@ -109,3 +109,11 @@ export interface VectorCandidate {
   id: number;
   distance: number;
 }
+
+export type ReviewDecisionStatus = 'accepted' | 'rejected' | 'pending';
+
+export interface ReviewDecision {
+  decision: ReviewDecisionStatus;
+  reviewer: string;
+  createdAt: string;
+}

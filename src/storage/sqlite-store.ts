@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import type { KeywordCandidate, Observation, Session, SessionInput, SessionSummary } from '../core/types.js';
+import type { KeywordCandidate, Observation, ReviewDecision, ReviewDecisionStatus, Session, SessionInput, SessionSummary } from '../core/types.js';
 import { redactSensitiveText } from '../core/redaction.js';
 import type { MemoryRepository, NewObservation } from './memory-repository.js';
 import { randomBytes } from 'node:crypto';
@@ -22,7 +22,7 @@ interface ObservationRow {
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -228,12 +228,27 @@ function migrateToV5(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS session_summary_history_by_session ON session_summary_history(project_id, session_id, id)');
 }
 
+// R4 (DM-9): durable review decisions for observations (pending | accepted | rejected).
+function migrateToV6(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    observation_id INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('accepted', 'rejected', 'pending')),
+    reviewer TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(observation_id, project_id)
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS review_decisions_by_project ON review_decisions(project_id, observation_id)');
+}
+
 const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 1, up: (db) => db.exec(SCHEMA_V1) },
   { version: 2, up: migrateToV2 },
   { version: 3, up: migrateToV3 },
   { version: 4, up: migrateToV4 },
   { version: 5, up: migrateToV5 },
+  { version: 6, up: migrateToV6 },
 ];
 
 function mapSession(row: SessionRow): Session {
@@ -329,6 +344,7 @@ function requiredTables(version: number): string[] {
   const tables = ['sessions', 'observations', 'observations_fts'];
   if (version >= 4) tables.push('quarantine');
   if (version >= 5) tables.push('session_summary_history');
+  if (version >= 6) tables.push('review_decisions');
   return tables;
 }
 
@@ -574,35 +590,26 @@ export class MemoryStore implements MemoryRepository {
     return rows.map((row) => ({ sourceTable: row.source_table, reason: row.reason, count: Number(row.count) }));
   }
 
-  recordReviewDecision(observationId: number, projectId: string, decision: 'accepted' | 'rejected' | 'pending', reviewer: string, now?: string): void {
-    this.db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      observation_id INTEGER NOT NULL,
-      project_id TEXT NOT NULL,
-      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','pending')),
-      reviewer TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      UNIQUE(observation_id, project_id)
-    )`);
+  recordReviewDecision(
+    observationId: number,
+    projectId: string,
+    decision: ReviewDecisionStatus,
+    reviewer: string,
+    now?: string,
+  ): void {
+    this.assertWritable('recordReviewDecision');
     const createdAt = now ?? new Date().toISOString();
     this.db.prepare(`INSERT INTO review_decisions (observation_id, project_id, decision, reviewer, created_at)
       VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(observation_id, project_id) DO UPDATE SET decision = excluded.decision, reviewer = excluded.reviewer, created_at = excluded.created_at`).run(observationId, projectId, decision, reviewer, createdAt);
+      ON CONFLICT(observation_id, project_id) DO UPDATE SET decision = excluded.decision, reviewer = excluded.reviewer, created_at = excluded.created_at`)
+      .run(observationId, projectId, decision, reviewer, createdAt);
   }
 
-  getReviewDecision(observationId: number, projectId: string): { decision: 'accepted' | 'rejected' | 'pending'; reviewer: string; createdAt: string } | null {
-    this.db.exec(`CREATE TABLE IF NOT EXISTS review_decisions (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      observation_id INTEGER NOT NULL,
-      project_id TEXT NOT NULL,
-      decision TEXT NOT NULL CHECK (decision IN ('accepted','rejected','pending')),
-      reviewer TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      UNIQUE(observation_id, project_id)
-    )`);
-    const row = this.db.prepare('SELECT decision, reviewer, created_at FROM review_decisions WHERE observation_id = ? AND project_id = ?').get(observationId, projectId) as { decision: string; reviewer: string; created_at: string } | undefined;
+  getReviewDecision(observationId: number, projectId: string): ReviewDecision | null {
+    const row = this.db.prepare('SELECT decision, reviewer, created_at FROM review_decisions WHERE observation_id = ? AND project_id = ?')
+      .get(observationId, projectId) as { decision: string; reviewer: string; created_at: string } | undefined;
     if (!row) return null;
-    return { decision: row.decision as 'accepted' | 'rejected' | 'pending', reviewer: row.reviewer, createdAt: row.created_at };
+    return { decision: row.decision as ReviewDecisionStatus, reviewer: row.reviewer, createdAt: row.created_at };
   }
 
   keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[] {

@@ -370,9 +370,9 @@ test('rows already moved into one project, or keyed by another project\'s id, ca
 });
 
 test('every older schema version is upgraded in the copy only, with malformed rows kept in quarantine and verified', async () => {
-  // Versions 0 to 4 are built from the SQL fixtures (as the builds of those versions left them), not from the
+  // Versions 0 to 5 are built from the SQL fixtures (as the builds of those versions left them), not from the
   // migration code under test; the current version is covered by every other test here.
-  for (const version of [0, 1, 2, 3, 4] as const) {
+  for (const version of [0, 1, 2, 3, 4, 5] as const) {
     const ws = scratch(`amk-mig-v${version}-`);
     try {
       const home = join(ws.dir, 'home');
@@ -384,6 +384,7 @@ test('every older schema version is upgraded in the copy only, with malformed ro
       if (version >= 2) db.exec(readFileSync(join(FIXTURES, 'step-v2.sql'), 'utf8'));
       if (version >= 3) db.exec(readFileSync(join(FIXTURES, 'step-v3.sql'), 'utf8'));
       if (version >= 4) db.exec(readFileSync(join(FIXTURES, 'step-v4.sql'), 'utf8'));
+      if (version >= 5) db.exec(readFileSync(join(FIXTURES, 'step-v5.sql'), 'utf8'));
       db.exec(`PRAGMA user_version = ${version}`);
       db.close();
       const before = { sha: sha(legacy), stat: statSync(legacy) };
