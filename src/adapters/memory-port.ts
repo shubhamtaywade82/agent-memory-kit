@@ -22,6 +22,11 @@ import { redactSensitiveText } from '../core/redaction.js';
 export interface MemoryPortOptions {
   readonly repository: MemoryRepository;
   readonly projectId: string;
+  /**
+   * The reviewer that decisions committed through this port are attributed to. The host sets it when it builds
+   * the port. A caller cannot set it per record: a decision attributed to a name the port chose is not a review.
+   */
+  readonly reviewer: string;
   /** Maximum observations returned by `recall`. Defaults to 10. */
   readonly limit?: number;
 }
@@ -41,6 +46,9 @@ export class AgentMemoryPort implements MemoryPort {
   constructor(private readonly opts: MemoryPortOptions) {
     if (typeof opts.projectId !== 'string' || opts.projectId.trim() === '') {
       throw new Error('MemoryPort needs a non-empty project to bind to');
+    }
+    if (typeof opts.reviewer !== 'string' || opts.reviewer.trim() === '') {
+      throw new Error('MemoryPort needs a non-empty reviewer to attribute decisions to');
     }
     this.limit = opts.limit ?? 10;
   }
@@ -96,6 +104,6 @@ export class AgentMemoryPort implements MemoryPort {
       tokens: 0,
       createdAt: now,
     });
-    this.opts.repository.recordReviewDecision(created.id, projectId, record.review_status, 'memory-port', now);
+    this.opts.repository.recordReviewDecision(created.id, projectId, record.review_status, this.opts.reviewer, now);
   }
 }

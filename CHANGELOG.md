@@ -17,6 +17,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The user configuration and data directories come from the operating-system account's home directory, not `HOME`, so an MCP entry that sets `HOME` cannot substitute a provider configuration.
 - **Database states (R5).** An empty file, a file that is not SQLite, a truncated file, and a SQLite file without the kit's tables fail with `STORE_CORRUPT` and are left unchanged; an empty file is no longer initialised over. A new database is built under a temporary name and linked into place. A read-only open (`AGENT_MEMORY_MCP_READ_ONLY=true`) never migrates and reports `MIGRATION_REQUIRED`. All pending migration steps run in one transaction, so a failed upgrade leaves the previous version and every row as they were (`MIGRATION_FAILED`). Errors carry stable codes (`MemoryError.code`).
 - `AgentMemoryPort.recall` returns `review_status: 'pending'` for every record. It used to return `accepted` for captured tool events that nobody reviewed. **Breaking** for callers that filter on `accepted`.
+- `AgentMemoryPort` takes a required `reviewer`: the host's identity for the decisions it commits. `commit` used to attribute every decision to the constant `'memory-port'`, which is not a reviewer. The port refuses an empty reviewer when it is built, and a caller cannot set one per record. **Breaking** for callers that construct the port without one.
 
 ### Added
 

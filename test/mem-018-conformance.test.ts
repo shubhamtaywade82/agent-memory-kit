@@ -22,7 +22,7 @@ function withTempDir(run: (dir: string) => void | Promise<void>): Promise<void> 
 async function seedVerifiedAndSpoofed(dbPath: string): Promise<number> {
   const writer = new MemoryStore(dbPath);
   const service = new MemoryService(writer);
-  const port = new AgentMemoryPort({ repository: writer, projectId: 'proj-a' });
+  const port = new AgentMemoryPort({ repository: writer, projectId: 'proj-a', reviewer: 'test-reviewer' });
   await port.commit({ id: 'EV-101', summary: 'verified durable acceptance rule', created_at: '2026-12-18T10:00:00Z', review_status: 'accepted', confidence: 'verified' });
   await port.commit({ id: 'EV-102', summary: 'verified rejected anti-pattern rule', created_at: '2026-12-18T10:01:00Z', review_status: 'rejected', confidence: 'verified' });
   writer.startSession({ sessionId: 'memory-port-proj-a', projectId: 'proj-a', prompt: 'spoofed' });
@@ -49,7 +49,7 @@ test('T-01 & T-03: commit persists durable review_status across reopen while spo
   const spoofedId = await seedVerifiedAndSpoofed(dbPath);
   const reader = new MemoryStore(dbPath, { readOnly: true });
   try {
-    const hits = await new AgentMemoryPort({ repository: reader, projectId: 'proj-a' }).recall({ query: 'rule' });
+    const hits = await new AgentMemoryPort({ repository: reader, projectId: 'proj-a', reviewer: 'test-reviewer' }).recall({ query: 'rule' });
     const bySummary = new Map(hits.map((h) => [h.summary, h.review_status]));
     assert.equal(bySummary.get('verified durable acceptance rule\nverified durable acceptance rule'), 'accepted');
     assert.equal(bySummary.get('verified rejected anti-pattern rule\nverified rejected anti-pattern rule'), 'rejected');
@@ -65,7 +65,7 @@ test('T-03: explicit review decision transitions pending observation cleanly and
     store.startSession({ sessionId: 's1', projectId: 'proj-a', prompt: 'review transition' });
     const obs = await new MemoryService(store).recordToolEvent({ sessionId: 's1', projectId: 'proj-a', toolName: 'Edit', input: 'edit', output: 'cache key normalized before write' });
     assert.ok(obs);
-    const portA = new AgentMemoryPort({ repository: store, projectId: 'proj-a' });
+    const portA = new AgentMemoryPort({ repository: store, projectId: 'proj-a', reviewer: 'test-reviewer' });
     assert.equal((await portA.recall({ query: 'cache key normalized' }))[0]?.review_status, 'pending');
     store.recordReviewDecision(obs.id, 'proj-b', 'accepted', 'cross-proj');
     assert.equal((await portA.recall({ query: 'cache key normalized' }))[0]?.review_status, 'pending');
@@ -77,7 +77,7 @@ test('T-03: explicit review decision transitions pending observation cleanly and
 }));
 
 test('T-02, T-04, T-05: port scope guards and fail-closed corrupt/read-only store handling', () => withTempDir(async (dir) => {
-  assert.throws(() => new AgentMemoryPort({ repository: new MemoryStore(':memory:'), projectId: '   ' }));
+  assert.throws(() => new AgentMemoryPort({ repository: new MemoryStore(':memory:'), projectId: '   ', reviewer: 'test-reviewer' }));
   const emptyFile = join(dir, 'corrupt-empty.db');
   writeFileSync(emptyFile, '');
   assert.throws(() => new MemoryStore(emptyFile), (err: unknown) => err instanceof MemoryError && err.code === 'STORE_CORRUPT');
@@ -88,7 +88,7 @@ test('T-02, T-04, T-05: port scope guards and fail-closed corrupt/read-only stor
   assert.equal(existsSync(missingFile), false);
 
   const store = new MemoryStore(join(dir, 'valid.db'));
-  await assert.rejects(() => new AgentMemoryPort({ repository: store, projectId: 'proj-a' }).recall({ query: 'q', namespace: 'proj-a ' }), ProjectScopeError);
+  await assert.rejects(() => new AgentMemoryPort({ repository: store, projectId: 'proj-a', reviewer: 'test-reviewer' }).recall({ query: 'q', namespace: 'proj-a ' }), ProjectScopeError);
   store.close();
 }));
 
