@@ -17,7 +17,7 @@ describe('AgentMemoryPort', () => {
   it('recall returns an empty list for an empty store', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'amk-port-'));
     const store = new MemoryStore(join(dir, 'mem.db'));
-    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1' });
+    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1', reviewer: 'test-reviewer' });
     const records = await port.recall({ query: 'anything' });
     assert.deepEqual(records, []);
     store.close();
@@ -26,7 +26,7 @@ describe('AgentMemoryPort', () => {
   it('commit persists a verified record and recall retrieves it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'amk-port-'));
     const store = new MemoryStore(join(dir, 'mem.db'));
-    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1' });
+    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1', reviewer: 'test-reviewer' });
 
     await port.commit({
       id: 'EV-001',
@@ -49,7 +49,7 @@ describe('AgentMemoryPort', () => {
   it('recall refuses a namespace other than the bound project', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'amk-port-'));
     const store = new MemoryStore(join(dir, 'mem.db'));
-    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1' });
+    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1', reviewer: 'test-reviewer' });
 
     await port.commit({
       id: 'EV-002',
@@ -68,7 +68,7 @@ describe('AgentMemoryPort', () => {
   it('commit rejects a summary that contains a redacted secret', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'amk-port-'));
     const store = new MemoryStore(join(dir, 'mem.db'));
-    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1' });
+    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1', reviewer: 'test-reviewer' });
 
     await assert.rejects(
       port.commit({
@@ -88,7 +88,7 @@ describe('AgentMemoryPort', () => {
   it('commits multiple records and recalls them in relevance order', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'amk-port-'));
     const store = new MemoryStore(join(dir, 'mem.db'));
-    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1' });
+    const port = new AgentMemoryPort({ repository: store, projectId: 'proj-1', reviewer: 'test-reviewer' });
 
     await port.commit({
       id: 'EV-004',
