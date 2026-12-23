@@ -22,7 +22,7 @@ interface ObservationRow {
 }
 
 /** The schema version this build reads and writes. It is stored in PRAGMA user_version. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const SCHEMA_V1 = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -242,6 +242,14 @@ function migrateToV6(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS review_decisions_by_project ON review_decisions(project_id, observation_id)');
 }
 
+// MEM-019: persist the project id a store belongs to, so a database cannot be read or written under another project's id.
+function migrateToV7(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS store_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`);
+}
+
 const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 1, up: (db) => db.exec(SCHEMA_V1) },
   { version: 2, up: migrateToV2 },
@@ -249,6 +257,7 @@ const MIGRATIONS: Array<{ version: number; up: (db: DatabaseSync) => void }> = [
   { version: 4, up: migrateToV4 },
   { version: 5, up: migrateToV5 },
   { version: 6, up: migrateToV6 },
+  { version: 7, up: migrateToV7 },
 ];
 
 function mapSession(row: SessionRow): Session {
@@ -330,6 +339,8 @@ function createDatabaseFile(path: string): void {
 export interface MemoryStoreOptions {
   /** Open without writing: no file is created, no schema migration runs and every write is refused (READ_ONLY). */
   readonly readOnly?: boolean;
+  /** The project this store is expected to belong to. When the store already records one, a mismatch fails closed. */
+  readonly projectId?: string;
   /**
    * A lock the caller already holds on this store's project (see identity/project-lock.ts). The store releases it when
    * it is closed, or when opening fails, so the lock lives exactly as long as the open store.
@@ -345,6 +356,7 @@ function requiredTables(version: number): string[] {
   if (version >= 4) tables.push('quarantine');
   if (version >= 5) tables.push('session_summary_history');
   if (version >= 6) tables.push('review_decisions');
+  if (version >= 7) tables.push('store_meta');
   return tables;
 }
 
@@ -392,6 +404,8 @@ export class MemoryStore implements MemoryRepository {
   private readonly db: DatabaseSync;
   private readonly heldLock: { release(): void } | undefined;
   readonly readOnly: boolean;
+  /** The project id persisted in this store, or null when it is a legacy multi-project store. */
+  private boundProjectId: string | null = null;
 
   constructor(databasePath = '.agent-memory/memory.db', options: MemoryStoreOptions = {}) {
     this.heldLock = options.heldLock;
@@ -419,8 +433,9 @@ export class MemoryStore implements MemoryRepository {
         const version = this.checkSchema(databasePath);
         if (this.readOnly) return;
         this.db.exec('PRAGMA foreign_keys = ON;');
-        if (!inMemory) this.db.exec('PRAGMA journal_mode = WAL;');
         if (version < SCHEMA_VERSION) this.migrate(databasePath);
+        this.bindProjectId(databasePath, options.projectId);
+        if (!inMemory) this.db.exec('PRAGMA journal_mode = WAL;');
       } catch (error) {
         try { db?.close(); } catch { /* already closed */ }
         throw asStoreError(databasePath, error);
@@ -495,6 +510,48 @@ export class MemoryStore implements MemoryRepository {
     if (this.readOnly) throw new MemoryError('READ_ONLY', `${operation} refused: this store was opened read-only.`);
   }
 
+
+  /** The project id persisted in this store, if any. */
+  get persistedProjectId(): string | null {
+    return this.boundProjectId;
+  }
+
+  private bindProjectId(path: string, requested: string | undefined): void {
+    let persisted: string | null = null;
+    try {
+      const row = this.db.prepare("SELECT value FROM store_meta WHERE key = 'project_id'").get() as { value: string } | undefined;
+      persisted = row?.value ?? null;
+    } catch {
+      persisted = null;
+    }
+    if (persisted !== null) {
+      if (requested !== undefined && requested !== persisted) {
+        throw new MemoryError('PROJECT_ID_MISMATCH', `${path} is bound to project ${persisted}, not ${requested}. Nothing was read.`);
+      }
+      this.boundProjectId = persisted;
+      return;
+    }
+    const toPersist: string | null = requested ?? null;
+    if (toPersist === null) {
+      this.boundProjectId = null;
+      return;
+    }
+    if (requested !== undefined && requested !== toPersist) {
+      throw new MemoryError('PROJECT_ID_MISMATCH', `${path} is bound to project ${toPersist}, not ${requested}. Nothing was read.`);
+    }
+    if (!this.readOnly) {
+      this.db.prepare("INSERT INTO store_meta (key, value) VALUES ('project_id', ?) ON CONFLICT(key) DO NOTHING").run(toPersist);
+    }
+    this.boundProjectId = toPersist;
+  }
+
+  /** Refuses a caller that names a project other than the one this store is bound to. */
+  private assertProjectScope(projectId: string): void {
+    if (this.boundProjectId !== null && projectId !== this.boundProjectId) {
+      throw new MemoryError('PROJECT_ID_MISMATCH', `Project ${projectId} does not match this store's persisted project ${this.boundProjectId}.`);
+    }
+  }
+
   close(): void {
     try {
       this.db.close();
@@ -505,6 +562,7 @@ export class MemoryStore implements MemoryRepository {
 
   startSession(input: SessionInput, now = new Date().toISOString()): Session {
     this.assertWritable('startSession');
+    this.assertProjectScope(input.projectId);
     // Archive and upsert in one transaction: a reopen either keeps the previous summary in history or changes nothing.
     // The archive is scoped to the owning project, so a refused reopen from another project archives nothing.
     this.db.exec('BEGIN');
@@ -530,6 +588,7 @@ export class MemoryStore implements MemoryRepository {
 
   /** Completed runs that reopens replaced, oldest first. A malformed row throws; it is never read as a default. */
   getSummaryHistory(sessionId: string, projectId: string): SummaryHistoryEntry[] {
+    this.assertProjectScope(projectId);
     const rows = this.db.prepare(`SELECT id, prompt, summary_json, ended_at, archived_at FROM session_summary_history
       WHERE session_id = ? AND project_id = ? ORDER BY id`)
       .all(sessionId, projectId) as unknown as Array<{
@@ -562,6 +621,7 @@ export class MemoryStore implements MemoryRepository {
 
   addObservation(input: NewObservation): Observation {
     this.assertWritable('addObservation');
+    this.assertProjectScope(input.projectId);
     // Persistence boundary (TH-3): an observation is filed only under the project that owns its session.
     const owner = this.db.prepare('SELECT project_id FROM sessions WHERE id = ?').get(input.sessionId) as { project_id: string } | undefined;
     if (!owner) throw new Error('Observation refused: its session does not exist');
@@ -598,6 +658,7 @@ export class MemoryStore implements MemoryRepository {
     now?: string,
   ): void {
     this.assertWritable('recordReviewDecision');
+    this.assertProjectScope(projectId);
     const createdAt = now ?? new Date().toISOString();
     this.db.prepare(`INSERT INTO review_decisions (observation_id, project_id, decision, reviewer, created_at)
       VALUES (?, ?, ?, ?, ?)
@@ -606,6 +667,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   getReviewDecision(observationId: number, projectId: string): ReviewDecision | null {
+    this.assertProjectScope(projectId);
     const row = this.db.prepare('SELECT decision, reviewer, created_at FROM review_decisions WHERE observation_id = ? AND project_id = ?')
       .get(observationId, projectId) as { decision: string; reviewer: string; created_at: string } | undefined;
     if (!row) return null;
@@ -613,6 +675,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   keywordSearch(projectId: string, matchQuery: string, limit: number): KeywordCandidate[] {
+    this.assertProjectScope(projectId);
     if (!matchQuery.trim()) return [];
     const rows = this.db.prepare(`SELECT o.id, o.title, o.type, o.created_at,
         bm25(observations_fts, 8.0, 3.0, 1.5, 1.0) AS rank
@@ -629,6 +692,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   vectorRows(projectId: string, embeddingModel: string, dimension: number): Array<{ id: number; embedding: number[] }> {
+    this.assertProjectScope(projectId);
     const rows = this.db.prepare(`SELECT id, embedding_json FROM observations
       WHERE project_id = ? AND embedding_json IS NOT NULL AND embedding_model = ? AND embedding_dim = ?`)
       .all(projectId, embeddingModel, dimension) as Array<{ id: number; embedding_json: string }>;
@@ -639,6 +703,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   getObservations(ids: number[], projectId: string): Observation[] {
+    this.assertProjectScope(projectId);
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => '?').join(',');
     const rows = this.db.prepare(`SELECT * FROM observations WHERE project_id = ? AND id IN (${placeholders})`).all(projectId, ...ids) as unknown as ObservationRow[];
@@ -650,12 +715,14 @@ export class MemoryStore implements MemoryRepository {
   }
 
   recentObservations(projectId: string, limit = 50): Observation[] {
+    this.assertProjectScope(projectId);
     const rows = this.db.prepare('SELECT * FROM observations WHERE project_id = ? ORDER BY id DESC LIMIT ?')
       .all(projectId, Math.max(1, Math.floor(limit))) as unknown as ObservationRow[];
     return rows.map(mapObservation);
   }
 
   sessionObservations(projectId: string, sessionId: string, limit = 200): Observation[] {
+    this.assertProjectScope(projectId);
     // Uses observations_session_idx (session_id, id). The inner query keeps the newest rows; the outer query returns them oldest first.
     const rows = this.db.prepare(`SELECT * FROM (
         SELECT * FROM observations WHERE project_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?
@@ -666,6 +733,7 @@ export class MemoryStore implements MemoryRepository {
 
   deleteSession(sessionId: string, projectId: string): boolean {
     this.assertWritable('deleteSession');
+    this.assertProjectScope(projectId);
     // Observations go with the session through the foreign-key cascade. The delete trigger removes their FTS rows.
     // The project_id predicate stops a caller from deleting another project's session by its ID.
     const result = this.db.prepare('DELETE FROM sessions WHERE id = ? AND project_id = ?').run(sessionId, projectId);
@@ -673,6 +741,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   lastSummary(projectId: string): Session | null {
+    this.assertProjectScope(projectId);
     const row = this.db.prepare(`SELECT * FROM sessions
       WHERE project_id = ? AND summary_json IS NOT NULL
       ORDER BY ended_at DESC LIMIT 1`).get(projectId) as SessionRow | undefined;
@@ -680,6 +749,7 @@ export class MemoryStore implements MemoryRepository {
   }
 
   tokenTotals(projectId: string): { rawTokens: number; compressedTokens: number } {
+    this.assertProjectScope(projectId);
     const row = this.db.prepare(`SELECT COALESCE(SUM(raw_tokens), 0) AS raw, COALESCE(SUM(tokens), 0) AS compressed
       FROM observations WHERE project_id = ?`).get(projectId) as { raw: number; compressed: number };
     return { rawTokens: row.raw, compressedTokens: row.compressed };

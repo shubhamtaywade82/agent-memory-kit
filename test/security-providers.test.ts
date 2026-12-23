@@ -271,7 +271,7 @@ test('R2: the user configuration is strict and never holds a key value', () => {
       [{ version: 2, providers: {} }, /version/],
       [{ version: 1, providers: {}, surprise: true }, /surprise/],
       [{ version: 1, providers: { p: { baseUrl: 'http://evil.example.com' } } }, /https/],
-      [{ version: 1, providers: { p: { baseUrl: 'https://x.example.com', apiKeyEnv: 'lower case' } } }, /apiKeyEnv/],
+      [{ version: 1, providers: { p: { baseUrl: 'http://127.0.0.1:11434', apiKeyEnv: 'lower case' } } }, /apiKeyEnv/],
     ] as const;
     for (const [config, pattern] of bad) {
       const path = writeUserConfig(home, config);

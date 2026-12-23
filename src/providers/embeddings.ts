@@ -1,5 +1,5 @@
 import type { EmbeddingProvider } from '../core/types.js';
-import { parseProviderUrl, postJson, providerFailure, type ProviderDestination } from './secure-http.js';
+import { parseLoopbackProviderUrl, postJson, providerFailure, type ProviderDestination } from './secure-http.js';
 
 export interface OllamaEmbeddingOptions {
   /** Defaults to the local Ollama at http://127.0.0.1:11434. https, or http for a loopback host only. */
@@ -8,8 +8,6 @@ export interface OllamaEmbeddingOptions {
   timeoutMs?: number;
   /** Sent as a bearer token to the origin of baseUrl and nowhere else. Redirects are refused. */
   apiKey?: string;
-  /** Accept loopback, RFC 1918, ULA and CGNAT addresses for a remote name (a trusted local deployment). */
-  allowPrivateNetwork?: boolean;
 }
 
 /** Local embeddings through Ollama's /api/embed endpoint. No cloud account is needed. */
@@ -17,7 +15,7 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
   private readonly destination: ProviderDestination;
 
   constructor(private readonly options: OllamaEmbeddingOptions) {
-    this.destination = parseProviderUrl(options.baseUrl ?? 'http://127.0.0.1:11434', { allowPrivateNetwork: options.allowPrivateNetwork === true });
+    this.destination = parseLoopbackProviderUrl(options.baseUrl ?? 'http://127.0.0.1:11434');
   }
 
   get model(): string {

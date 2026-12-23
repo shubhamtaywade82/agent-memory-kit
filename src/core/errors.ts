@@ -16,6 +16,7 @@ export const MEMORY_ERROR_CODES = [
   'PROJECT_LOCKED',
   'BACKUP_NOT_PRIVATE',
   'READ_ONLY',
+  'PROJECT_ID_MISMATCH',
 ] as const;
 
 export type MemoryErrorCode = typeof MEMORY_ERROR_CODES[number];

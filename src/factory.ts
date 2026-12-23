@@ -15,6 +15,8 @@ export const LEGACY_PROVIDER_ENV = [
 export interface CreateMemoryOptions {
   /** Defaults to ~/.config/agent-memory-kit/config.json. Not settable from the environment. */
   userConfigPath?: string;
+  /** The project this store is expected to belong to. Persisted on first open and enforced thereafter. */
+  projectId?: string;
   /** Where warnings go. Defaults to stderr. Warnings name settings and paths, never values. */
   warn?: (line: string) => void;
   /** Open the database read-only: no file is created, no migration runs and writes are refused. */
@@ -79,7 +81,7 @@ export function createMemory(options: CreateMemoryOptions & { databasePath: stri
     warnOnce('legacy-env', `agent-memory: ignored ${legacy.join(', ')} from the environment. Model providers are configured only in ${configPath} (see docs/configuration.md).`, warn);
   }
 
-  const store = new MemoryStore(options.databasePath, { readOnly: options.readOnly === true, ...(options.heldLock ? { heldLock: options.heldLock } : {}) });
+  const store = new MemoryStore(options.databasePath, { readOnly: options.readOnly === true, ...(options.heldLock ? { heldLock: options.heldLock } : {}), ...(options.projectId ? { projectId: options.projectId } : {}) });
   try {
     return withProviders(store, configPath, warn);
   } catch (error) {
@@ -100,7 +102,6 @@ function withProviders(store: MemoryStore, configPath: string, warn: (line: stri
       compressor = new OpenAICompatibleCompressor({
         baseUrl: config.summarization.provider.baseUrl,
         model: config.summarization.model,
-        allowPrivateNetwork: config.summarization.provider.allowPrivateNetwork,
         ...(apiKey ? { apiKey } : {}),
       });
     }
@@ -109,7 +110,6 @@ function withProviders(store: MemoryStore, configPath: string, warn: (line: stri
       embeddings = new OllamaEmbeddingProvider({
         baseUrl: config.embeddings.provider.baseUrl,
         model: config.embeddings.model,
-        allowPrivateNetwork: config.embeddings.provider.allowPrivateNetwork,
         ...(apiKey ? { apiKey } : {}),
       });
     }

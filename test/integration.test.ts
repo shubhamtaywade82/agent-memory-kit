@@ -84,9 +84,20 @@ test('MCP rejects a projectId outside the server project scope', async () => {
   try {
     const store = new MemoryStore(project.databasePath);
     const seed = new MemoryService(store);
-    seed.startSession({ sessionId: 'p1-session', projectId: 'p1', prompt: 'Rotate billing keys' });
-    await seed.recordToolEvent({ sessionId: 'p1-session', projectId: 'p1', toolName: 'Edit', input: 'Updated invoice tax rate', output: 'Changed invoice tax calculation' });
+    seed.startSession({ sessionId: 'p1-session', projectId: project.projectId, prompt: 'Rotate billing keys' });
+    await seed.recordToolEvent({ sessionId: 'p1-session', projectId: project.projectId, toolName: 'Edit', input: 'Updated invoice tax rate', output: 'Changed invoice tax calculation' });
     store.close();
+    // Persisted project-id enforcement binds the store to its project; simulate a row that belongs to another project
+    // at the storage boundary so the default project stays empty.
+    const { DatabaseSync } = await import('node:sqlite');
+    const raw = new DatabaseSync(project.databasePath);
+    try {
+      raw.exec('PRAGMA foreign_keys = OFF');
+      raw.prepare('UPDATE sessions SET project_id = ? WHERE id = ?').run('p1', 'p1-session');
+      raw.prepare('UPDATE observations SET project_id = ? WHERE session_id = ?').run('p1', 'p1-session');
+    } finally {
+      raw.close();
+    }
 
     const responses = callMcp(project, [
       { id: 1, name: 'mem_index', arguments: { projectId: 'p1' } },

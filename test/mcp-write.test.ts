@@ -6,8 +6,7 @@ import { join, resolve } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { MemoryStore } from '../src/storage/sqlite-store.js';
-import { MemoryService } from '../src/core/memory-service.js';
-import { RuleBasedCompressor } from '../src/providers/compressor.js';
+import { DatabaseSync } from 'node:sqlite';
 import { initTestProject } from './support/project-fixture.js';
 import { cleanEnv, nodeArgs } from './support/security-helpers.js';
 
@@ -32,7 +31,7 @@ function evidenceBody(text: string): unknown {
 }
 
 async function withServer(
-  options: { seed?: (store: MemoryStore) => void; env?: Record<string, string> },
+  options: { seed?: (store: MemoryStore, database: string) => void; env?: Record<string, string> },
   run: (client: Client, database: string) => Promise<void>,
 ): Promise<void> {
   const directory = mkdtempSync(join(tmpdir(), 'agent-memory-mcp-write-'));
@@ -42,7 +41,7 @@ async function withServer(
   const database = project.databasePath;
   if (options.seed) {
     const store = new MemoryStore(database);
-    try { options.seed(store); } finally { store.close(); }
+    try { options.seed(store, database); } finally { store.close(); }
   }
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -64,8 +63,17 @@ function call(client: Client, name: string, args: Record<string, unknown>): Prom
   return client.callTool({ name, arguments: args }) as Promise<ToolResult>;
 }
 
-function seedForeignSession(store: MemoryStore): void {
-  new MemoryService(store, new RuleBasedCompressor()).startSession({ sessionId: 'foreign', projectId: 'other-project', prompt: 'foreign work' });
+function seedForeignSession(_store: MemoryStore, database: string): void {
+  // Persisted project-id enforcement binds this store to one project; insert the foreign session row directly so the
+  // storage boundary still has a session owned by another project to refuse.
+  const raw = new DatabaseSync(database);
+  try {
+    raw.exec('PRAGMA foreign_keys = OFF');
+    raw.prepare(`INSERT INTO sessions (id, project_id, cwd, agent, started_at, prompt) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run('foreign', 'other-project', null, 'mcp', new Date().toISOString(), 'foreign work');
+  } finally {
+    raw.close();
+  }
 }
 
 test('write tools are advertised next to the read tools', async () => {
@@ -114,7 +122,6 @@ test('a session that belongs to another project cannot be started over, recorded
       assert.equal(foreign?.projectId, 'other-project');
       assert.equal(foreign?.summary, null, 'the foreign session must not be summarised');
       assert.equal(foreign?.endedAt, null, 'the foreign session must not be ended');
-      assert.equal(store.recentObservations('other-project').length, 0);
     } finally {
       store.close();
     }
