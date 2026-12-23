@@ -6,6 +6,8 @@ export { AgentLifecycleAdapter } from './adapters/agent-lifecycle.js';
 export { AgentMemoryPort, ProjectScopeError } from './adapters/memory-port.js';
 export type { MemoryPortOptions } from './adapters/memory-port.js';
 export { createMemoryFromEnv } from './factory.js';
+export { openProjectMemory } from './runtime/open-project.js';
+export type { OpenProjectOptions, OpenedProject } from './runtime/open-project.js';
 export { estimateTokens } from './core/token-estimator.js';
 export { redactSensitiveText, removePrivateBlocks, safeStringify } from './core/redaction.js';
 export type * from './core/types.js';
