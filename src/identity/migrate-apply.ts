@@ -177,7 +177,7 @@ function failed(message: string, cause?: unknown): MemoryError {
  */
 function buildStaging(staging: string, selected: readonly string[], projectId: string, fault: NonNullable<ApplyOptions['fault']>): MovedCounts {
   try {
-    new MemoryStore(staging).close();
+    new MemoryStore(staging, { projectId }).close();
   } catch (error) {
     throw failed(`upgrading a copy of the legacy database to the current schema failed (${error instanceof Error ? error.message : String(error)}).`, error);
   }

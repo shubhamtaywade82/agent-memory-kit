@@ -143,6 +143,20 @@ export function parseProviderUrl(raw: string, options: { allowPrivateNetwork?: b
   };
 }
 
+
+/**
+ * Validates a provider base URL and requires it to point at a loopback host (127.0.0.0/8, ::1 or localhost). Remote
+ * providers are not allowed under MEM-019: model calls go only to a local provider. The generic parseProviderUrl
+ * (with its SSRF checks) remains available for tests and for providers that are not subject to this policy.
+ */
+export function parseLoopbackProviderUrl(raw: string): ProviderDestination {
+  const destination = parseProviderUrl(raw);
+  if (!destination.loopback) {
+    throw new ProviderRequestError('INVALID_PROVIDER_URL', 'Provider URL must point at a loopback host (127.0.0.0/8, ::1 or localhost)');
+  }
+  return destination;
+}
+
 /** Refuses the destination unless every resolved address is acceptable for it. */
 export function assertAddressesAllowed(destination: ProviderDestination, addresses: string[]): void {
   if (addresses.length === 0) throw new ProviderRequestError('DESTINATION_BLOCKED', 'Provider host did not resolve to any address');

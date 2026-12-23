@@ -48,11 +48,12 @@ export function openProjectMemory(options: OpenProjectOptions): OpenedProject {
   // while it is held, and this open fails (PROJECT_LOCKED) while one is running. Released when the store closes or the
   // process exits.
   const heldLock = acquireProjectLock(identity.databasePath, 'shared');
-  const factoryOptions: CreateMemoryOptions & { databasePath: string; heldLock: { release(): void } } = {
+  const factoryOptions: CreateMemoryOptions & { databasePath: string; heldLock: { release(): void }; projectId?: string } = {
     databasePath: identity.databasePath,
     readOnly: options.readOnly === true,
     warn,
     heldLock,
+    projectId: identity.projectId,
   };
   try {
     return { identity, memory: createMemory(factoryOptions) };

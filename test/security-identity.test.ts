@@ -185,7 +185,7 @@ test('T-61: reinit gives a fork a new project and an empty store; the parent is 
     assert.equal(resolved.projectId, fresh.projectId);
     const store = new MemoryStore(resolved.databasePath);
     assert.equal(store.getSession('parent-session'), null);
-    assert.equal(store.recentObservations(projectId, 10).length, 0);
+    assert.equal(store.recentObservations(fresh.projectId, 10).length, 0);
     store.startSession({ sessionId: 'fork-session', projectId: fresh.projectId, prompt: 'fork work' });
     store.close();
 

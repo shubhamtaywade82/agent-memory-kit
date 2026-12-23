@@ -29,8 +29,7 @@ names any that are set on stderr.
 {
   "version": 1,
   "providers": {
-    "local-ollama": { "baseUrl": "http://127.0.0.1:11434" },
-    "openrouter": { "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "AGENT_MEMORY_OPENROUTER_KEY" }
+    "local-ollama": { "baseUrl": "http://127.0.0.1:11434" }
   },
   "summarization": { "provider": "local-ollama", "model": "qwen3.5:9b" },
   "embeddings": { "provider": "local-ollama", "model": "nomic-embed-text" }
@@ -58,8 +57,9 @@ An invalid or unsafe file turns outbound calls off and prints the reason on stde
 - Each address a remote host resolves to is checked when the connection opens. Loopback, private networks
   (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), link-local, cloud metadata addresses and other special ranges
   are refused. One refused address refuses the whole answer.
-- `"allowPrivateNetwork": true` on a provider admits loopback and private-network addresses for a trusted local
-  deployment (for example an Ollama on your LAN behind https). It never admits link-local or metadata addresses.
+- Providers must point at a loopback host (`127.0.0.0/8`, `::1` or `localhost`). Remote `https://` providers
+  and `allowPrivateNetwork` are refused (MEM-019). A provider on another machine must be reached through a local
+  loopback proxy.
 - Redirects are never followed.
 
 ### Keys
@@ -113,7 +113,7 @@ clone), it binds it. After that:
 
 `AGENT_MEMORY_PROJECT_ID` and the CLI `--project` flag may only repeat the resolved project: its UUID, or the checkout
 path that earlier installers wrote. Any other value fails with `IDENTITY_MISMATCH`. `AGENT_MEMORY_DB` is ignored by the
-hooks, the MCP server and the CLI, and named once on stderr. `createMemoryFromEnv()` still reads it for library callers.
+hooks, the MCP server, the CLI and `createMemoryFromEnv()`, and named once on stderr.
 
 `bindings.json` and its directory must be owned by you and not writable by group or others. A file that is unsafe or
 does not parse stops every project with `IDENTITY_BINDING_CORRUPT`; it is never rewritten to recover.

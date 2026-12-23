@@ -137,7 +137,7 @@ function bindAndCreate(projectId: string, root: string, isGit: boolean, dataRoot
     throw new MemoryError('IDENTITY_BINDING_CORRUPT', `project ${projectId} already has a binding or database in ${dataRoot}.`);
   }
   writeRegistry(dataRoot, withBinding(registry, projectId, newBinding(projectId, fingerprint, root)));
-  new MemoryStore(databasePath, { heldLock: acquireProjectLock(databasePath, 'shared') }).close();
+  new MemoryStore(databasePath, { heldLock: acquireProjectLock(databasePath, 'shared'), projectId }).close();
   return { projectId, root, markerPath: join(root, MARKER_FILE), databasePath };
 }
 

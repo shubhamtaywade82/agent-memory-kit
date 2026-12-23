@@ -7,7 +7,7 @@ import type {
   ToolEventInput,
 } from '../core/types.js';
 import { estimateTokens } from '../core/token-estimator.js';
-import { parseProviderUrl, postJson, providerFailure, type ProviderDestination } from './secure-http.js';
+import { parseLoopbackProviderUrl, postJson, providerFailure, type ProviderDestination } from './secure-http.js';
 
 const ALLOWED_TYPES = new Set<ObservationType>([
   'decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change', 'security_alert', 'test', 'other',
@@ -73,8 +73,6 @@ export interface OpenAICompatibleOptions {
   /** Sent as a bearer token to the origin of baseUrl and nowhere else. Redirects are refused. */
   apiKey?: string;
   timeoutMs?: number;
-  /** Accept loopback, RFC 1918, ULA and CGNAT addresses for a remote name (a trusted local deployment). */
-  allowPrivateNetwork?: boolean;
 }
 
 /** Calls an OpenAI-compatible chat-completions endpoint (including Ollama's /v1 endpoint). */
@@ -82,7 +80,7 @@ export class OpenAICompatibleCompressor implements ObservationCompressor {
   private readonly destination: ProviderDestination;
 
   constructor(private readonly options: OpenAICompatibleOptions) {
-    this.destination = parseProviderUrl(options.baseUrl, { allowPrivateNetwork: options.allowPrivateNetwork === true });
+    this.destination = parseLoopbackProviderUrl(options.baseUrl);
   }
 
   private async complete(system: string, user: string): Promise<string> {

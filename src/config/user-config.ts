@@ -8,14 +8,13 @@
 import { readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { userConfigPath } from './user-scope.js';
-import { parseProviderUrl, ProviderRequestError } from '../providers/secure-http.js';
+import { parseLoopbackProviderUrl, ProviderRequestError } from '../providers/secure-http.js';
 
 export interface ProviderEntry {
   readonly name: string;
   readonly baseUrl: string;
   /** Name of the environment variable that holds the key. The key itself is never stored in the file. */
   readonly apiKeyEnv?: string;
-  readonly allowPrivateNetwork: boolean;
 }
 
 export interface ModelBinding {
@@ -114,14 +113,10 @@ export function loadUserConfig(path = defaultUserConfigPath()): UserConfig {
     if (!PROVIDER_NAME.test(name)) throw new UserConfigError(path, 'provider names may use letters, digits, ".", "_" and "-" only');
     const where = `provider "${name}"`;
     if (!isRecord(entry)) throw new UserConfigError(path, `${where} must be an object`);
-    onlyKeys(path, where, entry, ['baseUrl', 'apiKeyEnv', 'allowPrivateNetwork']);
+    onlyKeys(path, where, entry, ['baseUrl', 'apiKeyEnv']);
     if (typeof entry.baseUrl !== 'string') throw new UserConfigError(path, `${where}.baseUrl must be a URL`);
-    if (entry.allowPrivateNetwork !== undefined && typeof entry.allowPrivateNetwork !== 'boolean') {
-      throw new UserConfigError(path, `${where}.allowPrivateNetwork must be true or false`);
-    }
-    const allowPrivateNetwork = entry.allowPrivateNetwork === true;
     try {
-      parseProviderUrl(entry.baseUrl, { allowPrivateNetwork });
+      parseLoopbackProviderUrl(entry.baseUrl);
     } catch (error) {
       throw new UserConfigError(path, `${where}.baseUrl: ${error instanceof ProviderRequestError ? error.message : 'is not valid'}`);
     }
@@ -131,7 +126,6 @@ export function loadUserConfig(path = defaultUserConfigPath()): UserConfig {
     providers.set(name, {
       name,
       baseUrl: entry.baseUrl,
-      allowPrivateNetwork,
       ...(typeof entry.apiKeyEnv === 'string' ? { apiKeyEnv: entry.apiKeyEnv } : {}),
     });
   }
