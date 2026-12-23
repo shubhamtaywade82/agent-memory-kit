@@ -58,7 +58,11 @@ function readUserConfig(path: string, warn: (line: string) => void): UserConfig 
  *   only to that provider's origin (DM-10).
  */
 export function createMemoryFromEnv(options: CreateMemoryOptions = {}): MemoryService {
-  return createMemory({ ...options, databasePath: process.env.AGENT_MEMORY_DB ?? '.agent-memory/memory.db' });
+  const warn = options.warn ?? ((line: string) => { process.stderr.write(`${line}\n`); });
+  if (process.env.AGENT_MEMORY_DB !== undefined) {
+    warn('agent-memory: ignored AGENT_MEMORY_DB. The database location comes from the project identity and the user data root (see docs/configuration.md).');
+  }
+  return createMemory({ ...options, databasePath: '.agent-memory/memory.db' });
 }
 
 /**

@@ -63,6 +63,6 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@agentic-sdlc-kit/contracts": "^2.10.1"
+    "@agentic-sdlc-kit/contracts": "2.15.0"
   }
 }
