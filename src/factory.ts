@@ -102,6 +102,7 @@ function withProviders(store: MemoryStore, configPath: string, warn: (line: stri
       compressor = new OpenAICompatibleCompressor({
         baseUrl: config.summarization.provider.baseUrl,
         model: config.summarization.model,
+        allowPrivateNetwork: config.summarization.provider.allowPrivateNetwork,
         ...(apiKey ? { apiKey } : {}),
       });
     }
@@ -110,6 +111,7 @@ function withProviders(store: MemoryStore, configPath: string, warn: (line: stri
       embeddings = new OllamaEmbeddingProvider({
         baseUrl: config.embeddings.provider.baseUrl,
         model: config.embeddings.model,
+        allowPrivateNetwork: config.embeddings.provider.allowPrivateNetwork,
         ...(apiKey ? { apiKey } : {}),
       });
     }
