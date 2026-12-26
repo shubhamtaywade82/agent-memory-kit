@@ -284,3 +284,20 @@ test('a directory outside git is bound to its real path, and a copy of it is ref
     ws.cleanup();
   }
 });
+
+test('REV-P1-05: read-only MemoryStore enforces persisted projectId binding', () => {
+  const ws = scratch('amk-id-readonly-bind-');
+  try {
+    const dataRoot = join(ws.dir, 'data');
+    const { projectId, database } = boundParent(ws.dir, dataRoot);
+    expectCode(
+      () => new MemoryStore(database, { readOnly: true, projectId: '00000000-0000-4000-8000-000000000099' }),
+      'PROJECT_ID_MISMATCH',
+    );
+    const matching = new MemoryStore(database, { readOnly: true, projectId });
+    assert.equal(matching.persistedProjectId, projectId);
+    matching.close();
+  } finally {
+    ws.cleanup();
+  }
+});

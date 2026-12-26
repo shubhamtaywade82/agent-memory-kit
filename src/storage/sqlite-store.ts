@@ -431,7 +431,10 @@ export class MemoryStore implements MemoryRepository {
         this.db = db;
         this.db.exec('PRAGMA busy_timeout = 5000;');
         const version = this.checkSchema(databasePath);
-        if (this.readOnly) return;
+        if (this.readOnly) {
+          this.bindProjectId(databasePath, options.projectId);
+          return;
+        }
         this.db.exec('PRAGMA foreign_keys = ON;');
         if (version < SCHEMA_VERSION) this.migrate(databasePath);
         this.bindProjectId(databasePath, options.projectId);
