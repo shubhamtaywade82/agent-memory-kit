@@ -284,3 +284,36 @@ test('R2: the user configuration is strict and never holds a key value', () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('M19-01: the user configuration names https providers; a private-network host needs allowPrivateNetwork, off by default', () => {
+  const home = mkdtempSync(join(tmpdir(), 'amk-home-'));
+  const providerOf = (entry: Record<string, unknown>) => loadUserConfig(writeUserConfig(home, {
+    version: 1, providers: { p: entry }, embeddings: { provider: 'p', model: 'm' },
+  })).embeddings?.provider;
+  try {
+    const remote = providerOf({ baseUrl: 'https://openrouter.ai/api/v1', apiKeyEnv: KEY_ENV });
+    assert.equal(remote?.baseUrl, 'https://openrouter.ai/api/v1');
+    assert.equal(remote?.allowPrivateNetwork, false, 'off unless the user turns it on');
+    assert.throws(() => providerOf({ baseUrl: 'https://10.0.0.5' }), /allowPrivateNetwork/);
+    assert.throws(() => providerOf({ baseUrl: 'https://10.0.0.5', allowPrivateNetwork: 'yes' }), /true or false/);
+    assert.equal(providerOf({ baseUrl: 'https://10.0.0.5', allowPrivateNetwork: true })?.allowPrivateNetwork, true);
+    assert.throws(() => providerOf({ baseUrl: 'http://10.0.0.5:11434', allowPrivateNetwork: true }), /https/);
+    for (const host of ['169.254.169.254', '100.100.100.200', '[fe80::1]']) {
+      assert.throws(() => providerOf({ baseUrl: `https://${host}`, allowPrivateNetwork: true }), /not allowed/, host);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('M19-01: both providers accept a configured https host and refuse a private one without allowPrivateNetwork', () => {
+  for (const build of [
+    (baseUrl: string, allowPrivateNetwork?: boolean) => new OpenAICompatibleCompressor({ baseUrl, model: 'm', ...(allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork }) }),
+    (baseUrl: string, allowPrivateNetwork?: boolean) => new OllamaEmbeddingProvider({ baseUrl, model: 'm', ...(allowPrivateNetwork === undefined ? {} : { allowPrivateNetwork }) }),
+  ]) {
+    assert.doesNotThrow(() => build('https://provider.example.com/v1'));
+    assert.throws(() => build('https://10.0.0.5/v1'), /allowPrivateNetwork/);
+    assert.doesNotThrow(() => build('https://10.0.0.5/v1', true));
+    assert.throws(() => build('https://169.254.169.254/v1', true), /not allowed/);
+  }
+});
