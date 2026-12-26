@@ -29,7 +29,8 @@ names any that are set on stderr.
 {
   "version": 1,
   "providers": {
-    "local-ollama": { "baseUrl": "http://127.0.0.1:11434" }
+    "local-ollama": { "baseUrl": "http://127.0.0.1:11434" },
+    "openrouter": { "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "AGENT_MEMORY_OPENROUTER_KEY" }
   },
   "summarization": { "provider": "local-ollama", "model": "qwen3.5:9b" },
   "embeddings": { "provider": "local-ollama", "model": "nomic-embed-text" }
@@ -57,9 +58,9 @@ An invalid or unsafe file turns outbound calls off and prints the reason on stde
 - Each address a remote host resolves to is checked when the connection opens. Loopback, private networks
   (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), link-local, cloud metadata addresses and other special ranges
   are refused. One refused address refuses the whole answer.
-- Providers must point at a loopback host (`127.0.0.0/8`, `::1` or `localhost`). Remote `https://` providers
-  and `allowPrivateNetwork` are refused (MEM-019). A provider on another machine must be reached through a local
-  loopback proxy.
+- `"allowPrivateNetwork": true` on a provider admits loopback and private-network addresses for a trusted local
+  deployment (for example an Ollama on your LAN behind https). It is off by default and never admits link-local or
+  metadata addresses.
 - Redirects are never followed.
 
 ### Keys
