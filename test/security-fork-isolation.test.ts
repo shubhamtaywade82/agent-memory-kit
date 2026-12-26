@@ -179,7 +179,8 @@ test('T-61: reinit gives the fork a new id and an empty store, and leaves the pa
     const forkStore = new MemoryStore(join(testDataRoot(home), 'projects', `${forkId}.db`), { readOnly: true });
     try {
       assert.equal(forkStore.getSession('parent-1'), null);
-      assert.equal(forkStore.lastSummary(parent.projectId), null);
+      assert.equal(forkStore.lastSummary(forkId), null);
+      assert.throws(() => forkStore.lastSummary(parent.projectId), (error: unknown) => (error as { code?: string }).code === 'PROJECT_ID_MISMATCH');
     } finally {
       forkStore.close();
     }
